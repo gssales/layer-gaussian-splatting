@@ -29,11 +29,15 @@ class ParamGroup:
             if shorthand:
                 if t == bool:
                     group.add_argument("--" + key, ("-" + key[0:1]), default=value, action="store_true")
+                elif t == list:
+                    group.add_argument("--" + key, ("-" + key[0:1]), default=value, nargs="+")
                 else:
                     group.add_argument("--" + key, ("-" + key[0:1]), default=value, type=t)
             else:
                 if t == bool:
                     group.add_argument("--" + key, default=value, action="store_true")
+                elif t == list:
+                    group.add_argument("--" + key, default=value, nargs="+")
                 else:
                     group.add_argument("--" + key, default=value, type=t)
 
@@ -80,14 +84,18 @@ class OptimizationParams(ParamGroup):
         self.position_lr_max_steps = 30_000
         self.feature_lr = 0.0025
         self.opacity_lr = 0.025
+        self.specular_lr = 0.006
+        self.roughness_lr = 0.01
         self.scaling_lr = 0.005
         self.rotation_lr = 0.001
+        self.envmap_lr = 0.05
         self.exposure_lr_init = 0.01
         self.exposure_lr_final = 0.001
         self.exposure_lr_delay_steps = 0
         self.exposure_lr_delay_mult = 0.0
         self.percent_dense = 0.01
         self.lambda_dssim = 0.2
+        self.lambda_normal = 0.05
         self.densification_interval = 100
         self.opacity_reset_interval = 3000
         self.densify_from_iter = 500
@@ -97,6 +105,19 @@ class OptimizationParams(ParamGroup):
         self.depth_l1_weight_final = 0.01
         self.random_background = False
         self.optimizer_type = "default"
+
+        self.refl_from_iter = 500
+        self.feature_rest_from_iter = 7_000
+        self.opac_lr0_interval = 200
+        self.densification_interval_when_prop = 500
+        self.longer_prop_iter = 0
+        self.normal_prop_interval = 1000
+        self.normal_prop_until_iter = 24_000
+        self.color_sabotage_interval = 1000
+        self.color_sabotage_until_iter = 24_000
+        
+        self.env_scope_center = [0.,0.,0.]
+        self.env_scope_radius = 0.0
         super().__init__(parser, "Optimization Parameters")
 
 def get_combined_args(parser : ArgumentParser):

@@ -11,11 +11,32 @@
 
 import torch
 import math
-from diff_gaussian_rasterization import GaussianRasterizationSettings, GaussianRasterizer
+# from diff_gaussian_rasterization import GaussianRasterizationSettings, GaussianRasterizer
+from diff_layer_gaussian_rasterization import GaussianRasterizationSettings, GaussianRasterizer
+from scene.brdf import get_brdf_reflectance
+from scene.cameras import Camera
 from scene.gaussian_model import GaussianModel
+from utils.point_utils import depth_to_normal
 from utils.sh_utils import eval_sh
 
-def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, scaling_modifier = 1.0, separate_sh = False, override_color = None, use_trained_exp=False):
+def reflection(rayd, normal):
+    refl = rayd - 2*normal*torch.sum(rayd*normal, dim=-1, keepdim=True)
+    return refl
+
+def get_refl_color2(envmap: torch.Tensor, cam: Camera, normal_map, roughness_map):
+    rays_d = cam.get_camera_rays()
+    rays_d = reflection(rays_d, normal_map)
+    H,W = rays_d.shape[1:3]
+    outcolor = torch.sigmoid(envmap(rays_d.reshape(-1,3)))
+    outcolor = outcolor.reshape(H,W,3).permute(2,0,1)
+    return outcolor
+
+def get_refl_color(envmap: torch.Tensor, cam: Camera, normal_map, roughness_map):
+    rays_d = cam.get_camera_rays()
+    rays_d = reflection(rays_d, normal_map)
+    return torch.sigmoid(envmap(rays_d, roughness_map.squeeze(-1).contiguous()))
+
+def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, scaling_modifier = 1.0, separate_sh = False, override_color = None, use_trained_exp=False, reflection_training=False, scene=None, scope_mask=None):
     """
     Render the scene. 
     
@@ -86,6 +107,17 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
     else:
         colors_precomp = override_color
 
+    if scope_mask is not None:
+        _scope_mask = ~scope_mask.unsqueeze(1)
+    else:
+        _scope_mask = torch.ones_like(pc.get_opacity, device="cuda") == 1.0
+
+    normal = pc.get_min_axis(viewpoint_camera.camera_center)
+    specular = pc.get_specular
+    roughness = pc.get_roughness
+    ts_p = torch.zeros_like(opacity) # placeholder for depth and alpha, which will be filled in by the rasterizer.
+    input_data = torch.cat([ts_p, ts_p, normal, specular, roughness, _scope_mask], dim=1)
+
     # Rasterize visible Gaussians to image, obtain their radii (on screen). 
     if separate_sh:
         rendered_image, radii, depth_image = rasterizer(
@@ -99,12 +131,13 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
             rotations = rotations,
             cov3D_precomp = cov3D_precomp)
     else:
-        rendered_image, radii, depth_image = rasterizer(
+        rendered_image, radii, depth_image, depth_stats, out_ts = rasterizer(
             means3D = means3D,
             means2D = means2D,
             shs = shs,
             colors_precomp = colors_precomp,
             opacities = opacity,
+            input_ts = input_data,
             scales = scales,
             rotations = rotations,
             cov3D_precomp = cov3D_precomp)
@@ -114,15 +147,65 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
         exposure = pc.get_exposure_from_name(viewpoint_camera.image_name)
         rendered_image = torch.matmul(rendered_image.permute(1, 2, 0), exposure[:3, :3]).permute(2, 0, 1) + exposure[:3, 3,   None, None]
 
+    gaussian_density = depth_stats[2, :, :].unsqueeze(0)
+    depth_stats = depth_stats[:2, :, :]
+    
+    depth_map = out_ts[:,0:1]
+    alpha_map = out_ts[:,1:2]
+    normal_map = out_ts[:,2:5]
+    specular_map = out_ts[:,5:6]
+    roughness_map = out_ts[:,6:7]
+    env_scope_mask = out_ts[:,7:8]
+
+    normal_map = normal_map.permute(0,2,3,1)
+    normal_map = normal_map / torch.norm(normal_map, dim=-1, keepdim=True).clamp(min=1e-6)
+
+    roughness_map = roughness_map.permute(0,2,3,1)
+    if reflection_training:
+        rough_map = torch.zeros_like(roughness_map)
+        refl_color = get_refl_color(pc.get_envmap, viewpoint_camera, normal_map, rough_map)
+        # reflectance = get_brdf_reflectance(pc.get_brdf_lut, viewpoint_camera.get_camera_rays(), rendered_image, specular_map, roughness_map, normal_map.detach())
+
+        final_image_layers = rendered_image * (1 - specular_map) + refl_color * specular_map #* reflectance
+        final_image = final_image_layers.sum(dim=0)
+    else:
+        refl_color = torch.zeros_like(rendered_image)
+        final_image = rendered_image.sum(dim=0)
+
+    first_layer_normal_mask = torch.norm(normal_map[1], dim=-1) > 0.1
+    render_normal = normal_map.clone()
+    render_normal[0][first_layer_normal_mask] = 0.0
+    render_normal = render_normal.sum(dim=0, keepdim=True)
+
+    # assume the depth points form the 'surface' and generate psudo surface normal for regularizations.
+    depth_map = 1.0 - depth_map
+    render_depth = depth_map.permute(0,2,3,1)
+    render_depth[0][first_layer_normal_mask] = 0.0
+    render_depth = render_depth.permute(0,3,1,2).sum(dim=0, keepdim=True)
+    render_depth = torch.nan_to_num(render_depth, 0, 0)
+    surf_normal = depth_to_normal(viewpoint_camera, render_depth)
+
     # Those Gaussians that were frustum culled or had a radius of 0 were not visible.
     # They will be excluded from value updates used in the splitting criteria.
     rendered_image = rendered_image.clamp(0, 1)
     out = {
-        "render": rendered_image,
+        "render": final_image,
+        "render_layers": rendered_image,
+        "specular_map" : specular_map,
+        "roughness_map" : roughness_map.permute(0,3,1,2),
+        "refl_color" : refl_color,
         "viewspace_points": screenspace_points,
         "visibility_filter" : (radii > 0).nonzero(),
         "radii": radii,
-        "depth" : depth_image
+        "depth" : depth_map,
+        "render_depth" : render_depth,
+        "depth_stats" : depth_stats.permute(1, 2, 0),
+        "gaussian_density" : gaussian_density,
+        "normal_map" : normal_map.permute(0, 3, 1, 2),
+        "render_normal" : render_normal.permute(0, 3, 1, 2),
+        "surf_normal" : surf_normal,
+        "alpha_map" : alpha_map,
+        "env_scope_mask" : env_scope_mask,
         }
     
     return out

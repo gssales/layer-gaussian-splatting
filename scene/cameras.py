@@ -13,11 +13,12 @@ import torch
 from torch import nn
 import numpy as np
 from utils.graphics_utils import getWorld2View2, getProjectionMatrix
-from utils.general_utils import PILtoTorch
+from utils.general_utils import PILtoTorch, sample_camera_rays
 import cv2
 
+pixel_camera = None
 class Camera(nn.Module):
-    def __init__(self, resolution, colmap_id, R, T, FoVx, FoVy, depth_params, image, invdepthmap,
+    def __init__(self, resolution, colmap_id, R, T, K, FoVx, FoVy, depth_params, image, invdepthmap,
                  image_name, uid,
                  trans=np.array([0.0, 0.0, 0.0]), scale=1.0, data_device = "cuda",
                  train_test_exp = False, is_test_dataset = False, is_test_view = False
@@ -28,6 +29,7 @@ class Camera(nn.Module):
         self.colmap_id = colmap_id
         self.R = R
         self.T = T
+        self.K = K
         self.FoVx = FoVx
         self.FoVy = FoVy
         self.image_name = image_name
@@ -87,6 +89,35 @@ class Camera(nn.Module):
         self.projection_matrix = getProjectionMatrix(znear=self.znear, zfar=self.zfar, fovX=self.FoVx, fovY=self.FoVy).transpose(0,1).cuda()
         self.full_proj_transform = (self.world_view_transform.unsqueeze(0).bmm(self.projection_matrix.unsqueeze(0))).squeeze(0)
         self.camera_center = self.world_view_transform.inverse()[3, :3]
+        
+        self.R = torch.tensor(self.R, dtype=torch.float32, device='cuda')
+        self.T = torch.tensor(self.T, dtype=torch.float32, device='cuda')
+
+    @property
+    def HWKRT(self):
+        return (self.image_height, self.image_width, self.K, self.R, self.T)
+
+    def get_camera_rays(self):
+        R = self.R.T # NOTE!!! the R rot matrix is transposed save in 3DGS
+        
+        global pixel_camera
+        H, W = self.image_height, self.image_width
+        if pixel_camera is None or pixel_camera.shape[0] != H:
+            K = self.K.astype(np.float32)
+            i, j = np.meshgrid(np.arange(W, dtype=np.float32),
+                            np.arange(H, dtype=np.float32),
+                            indexing='xy')
+            xy1 = np.stack([i, j, np.ones_like(i)], axis=2)
+            pixel_camera = np.dot(xy1, np.linalg.inv(K).T)
+            pixel_camera = torch.tensor(pixel_camera).cuda()
+
+        T = self.T
+        rays_o = (-R.T @ T.unsqueeze(-1)).flatten()
+        pixel_world = (pixel_camera - T[None, None]).reshape(-1, 3) @ R
+        rays_d = pixel_world - rays_o[None]
+        rays_d = rays_d / torch.norm(rays_d, dim=1, keepdim=True)
+        rays_d = rays_d.reshape(H,W,3)
+        return rays_d
         
 class MiniCam:
     def __init__(self, width, height, fovy, fovx, znear, zfar, world_view_transform, full_proj_transform):

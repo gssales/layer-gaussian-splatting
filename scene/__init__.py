@@ -12,6 +12,8 @@
 import os
 import random
 import json
+
+import torch
 from utils.system_utils import searchForMaxIteration
 from scene.dataset_readers import sceneLoadTypeCallbacks
 from scene.gaussian_model import GaussianModel
@@ -67,6 +69,7 @@ class Scene:
             random.shuffle(scene_info.test_cameras)  # Multi-res consistent random shuffling
 
         self.cameras_extent = scene_info.nerf_normalization["radius"]
+        self.cameras_mean = torch.tensor(scene_info.nerf_normalization["translate"], device="cuda")
 
         for resolution_scale in resolution_scales:
             print("Loading Training Cameras")
