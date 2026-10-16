@@ -1,0 +1,82 @@
+Using pip 26.0.1 from E:\conda\envs\gaussian_splatting\Lib\site-packages\pip (python 3.11)
+Processing .\.
+  Preparing metadata (pyproject.toml): started
+  Running command Preparing metadata (pyproject.toml)
+  running dist_info
+  creating C:\Users\gssales\AppData\Local\Temp\pip-modern-metadata-a1mc8zka\diff_layer_gaussian_rasterization.egg-info
+  writing C:\Users\gssales\AppData\Local\Temp\pip-modern-metadata-a1mc8zka\diff_layer_gaussian_rasterization.egg-info\PKG-INFO
+  writing dependency_links to C:\Users\gssales\AppData\Local\Temp\pip-modern-metadata-a1mc8zka\diff_layer_gaussian_rasterization.egg-info\dependency_links.txt
+  writing top-level names to C:\Users\gssales\AppData\Local\Temp\pip-modern-metadata-a1mc8zka\diff_layer_gaussian_rasterization.egg-info\top_level.txt
+  writing manifest file 'C:\Users\gssales\AppData\Local\Temp\pip-modern-metadata-a1mc8zka\diff_layer_gaussian_rasterization.egg-info\SOURCES.txt'
+  reading manifest file 'C:\Users\gssales\AppData\Local\Temp\pip-modern-metadata-a1mc8zka\diff_layer_gaussian_rasterization.egg-info\SOURCES.txt'
+  adding license file 'LICENSE.md'
+  writing manifest file 'C:\Users\gssales\AppData\Local\Temp\pip-modern-metadata-a1mc8zka\diff_layer_gaussian_rasterization.egg-info\SOURCES.txt'
+  creating 'C:\Users\gssales\AppData\Local\Temp\pip-modern-metadata-a1mc8zka\diff_layer_gaussian_rasterization-0.0.0.dist-info'
+  Preparing metadata (pyproject.toml): finished with status 'done'
+Building wheels for collected packages: diff_layer_gaussian_rasterization
+  Building wheel for diff_layer_gaussian_rasterization (pyproject.toml): started
+  Running command Building wheel for diff_layer_gaussian_rasterization (pyproject.toml)
+  running bdist_wheel
+  running build
+  running build_py
+  copying diff_layer_gaussian_rasterization\__init__.py -> build\lib.win-amd64-cpython-311\diff_layer_gaussian_rasterization
+  running build_ext
+  E:\conda\envs\gaussian_splatting\Lib\site-packages\torch\utils\cpp_extension.py:446: UserWarning: Error checking compiler version for cl: [WinError 2] O sistema nÒo pode encontrar o arquivo especificado
+    warnings.warn(f'Error checking compiler version for {compiler}: {error}')
+  building 'diff_layer_gaussian_rasterization._C' extension
+  Emitting ninja build file E:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\build\temp.win-amd64-cpython-311\Release\build.ninja...
+  Compiling objects...
+  Using envvar MAX_JOBS (1) as the number of workers...
+  E:\conda\envs\gaussian_splatting\Lib\site-packages\setuptools\_distutils\_msvccompiler.py:12: UserWarning: _get_vc_env is private; find an alternative (pypa/distutils#340)
+    warnings.warn(
+  [1/1] C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.8\bin\nvcc --generate-dependencies-with-compile --dependency-output E:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\build\temp.win-amd64-cpython-311\Release\cuda_rasterizer\forward.obj.d -std=c++17 --use-local-env -Xcompiler /MD -Xcompiler /wd4819 -Xcompiler /wd4251 -Xcompiler /wd4244 -Xcompiler /wd4267 -Xcompiler /wd4275 -Xcompiler /wd4018 -Xcompiler /wd4190 -Xcompiler /wd4624 -Xcompiler /wd4067 -Xcompiler /wd4068 -Xcompiler /EHsc -Xcudafe --diag_suppress=base_class_has_different_dll_interface -Xcudafe --diag_suppress=field_without_dll_interface -Xcudafe --diag_suppress=dll_interface_conflict_none_assumed -Xcudafe --diag_suppress=dll_interface_conflict_dllexport_assumed -IE:\conda\envs\gaussian_splatting\Lib\site-packages\torch\include -IE:\conda\envs\gaussian_splatting\Lib\site-packages\torch\include\torch\csrc\api\include "-IC:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.8\include" -IE:\conda\envs\gaussian_splatting\include -IE:\conda\envs\gaussian_splatting\Include "-IC:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.39.33519\include" "-IC:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\VS\include" "-IC:\Program Files (x86)\Windows Kits\10\include\10.0.22621.0\ucrt" "-IC:\Program Files (x86)\Windows Kits\10\\include\10.0.22621.0\\um" "-IC:\Program Files (x86)\Windows Kits\10\\include\10.0.22621.0\\shared" "-IC:\Program Files (x86)\Windows Kits\10\\include\10.0.22621.0\\winrt" "-IC:\Program Files (x86)\Windows Kits\10\\include\10.0.22621.0\\cppwinrt" -c E:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\cuda_rasterizer\forward.cu -o E:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\build\temp.win-amd64-cpython-311\Release\cuda_rasterizer\forward.obj -D__CUDA_NO_HALF_OPERATORS__ -D__CUDA_NO_HALF_CONVERSIONS__ -D__CUDA_NO_BFLOAT16_CONVERSIONS__ -D__CUDA_NO_HALF2_OPERATORS__ --expt-relaxed-constexpr -IE:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\third_party/glm/ -DTORCH_API_INCLUDE_EXTENSION_H -DTORCH_EXTENSION_NAME=_C -D_GLIBCXX_USE_CXX11_ABI=0
+  C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.8\include\cuda\std\detail\libcxx\include\support\atomic\atomic_msvc.h(15): warning C4005: '_Compiler_barrier': redefiniþÒo de macro
+  C:/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools/VC/Tools/MSVC/14.39.33519/include\xatomic.h(55): note: consulte a definiþÒo anterior de '_Compiler_barrier'
+
+  E:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\cuda_rasterizer\auxiliary.h(163): warning #177-D: variable "p_proj" was declared but never referenced
+
+
+
+  forward.cu
+
+  "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.39.33519\bin\HostX86\x64\link.exe" /nologo /INCREMENTAL:NO /LTCG /DLL /MANIFEST:EMBED,ID=2 /MANIFESTUAC:NO /LIBPATH:E:\conda\envs\gaussian_splatting\Lib\site-packages\torch\lib "/LIBPATH:C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v11.8\lib\x64" /LIBPATH:E:\conda\envs\gaussian_splatting\libs /LIBPATH:E:\conda\envs\gaussian_splatting /LIBPATH:E:\conda\envs\gaussian_splatting\PCbuild\amd64 "/LIBPATH:C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Tools\MSVC\14.39.33519\lib\x64" "/LIBPATH:C:\Program Files (x86)\Windows Kits\10\lib\10.0.22621.0\ucrt\x64" "/LIBPATH:C:\Program Files (x86)\Windows Kits\10\\lib\10.0.22621.0\\um\x64" c10.lib torch.lib torch_cpu.lib torch_python.lib cudart.lib c10_cuda.lib torch_cuda.lib /EXPORT:PyInit__C E:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\build\temp.win-amd64-cpython-311\Release\cuda_rasterizer\backward.obj E:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\build\temp.win-amd64-cpython-311\Release\cuda_rasterizer\forward.obj E:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\build\temp.win-amd64-cpython-311\Release\cuda_rasterizer\rasterizer_impl.obj E:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\build\temp.win-amd64-cpython-311\Release\ext.obj E:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\build\temp.win-amd64-cpython-311\Release\rasterize_points.obj /OUT:build\lib.win-amd64-cpython-311\diff_layer_gaussian_rasterization\_C.cp311-win_amd64.pyd /IMPLIB:E:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\build\temp.win-amd64-cpython-311\Release\cuda_rasterizer\_C.cp311-win_amd64.lib
+     Criando biblioteca E:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\build\temp.win-amd64-cpython-311\Release\cuda_rasterizer\_C.cp311-win_amd64.lib e objeto E:\Research\projects\layer-gaussian-splatting\submodules\diff-layer-gaussian-rasterization\build\temp.win-amd64-cpython-311\Release\cuda_rasterizer\_C.cp311-win_amd64.exp
+  Gerando código
+  Finalizada a geração de código
+  installing to build\bdist.win-amd64\wheel
+  running install
+  running install_lib
+  creating build\bdist.win-amd64\wheel
+  creating build\bdist.win-amd64\wheel\diff_layer_gaussian_rasterization
+  copying build\lib.win-amd64-cpython-311\diff_layer_gaussian_rasterization\_C.cp311-win_amd64.pyd -> build\bdist.win-amd64\wheel\.\diff_layer_gaussian_rasterization
+  copying build\lib.win-amd64-cpython-311\diff_layer_gaussian_rasterization\__init__.py -> build\bdist.win-amd64\wheel\.\diff_layer_gaussian_rasterization
+  running install_egg_info
+  running egg_info
+  creating diff_layer_gaussian_rasterization.egg-info
+  writing diff_layer_gaussian_rasterization.egg-info\PKG-INFO
+  writing dependency_links to diff_layer_gaussian_rasterization.egg-info\dependency_links.txt
+  writing top-level names to diff_layer_gaussian_rasterization.egg-info\top_level.txt
+  writing manifest file 'diff_layer_gaussian_rasterization.egg-info\SOURCES.txt'
+  reading manifest file 'diff_layer_gaussian_rasterization.egg-info\SOURCES.txt'
+  adding license file 'LICENSE.md'
+  writing manifest file 'diff_layer_gaussian_rasterization.egg-info\SOURCES.txt'
+  Copying diff_layer_gaussian_rasterization.egg-info to build\bdist.win-amd64\wheel\.\diff_layer_gaussian_rasterization-0.0.0-py3.11.egg-info
+  running install_scripts
+  E:\conda\envs\gaussian_splatting\Lib\site-packages\setuptools\command\bdist_wheel.py:103: RuntimeWarning: Config variable 'Py_DEBUG' is unset, Python ABI tag may be incorrect
+    if get_flag("Py_DEBUG", hasattr(sys, "gettotalrefcount"), warn=(impl == "cp")):
+  creating build\bdist.win-amd64\wheel\diff_layer_gaussian_rasterization-0.0.0.dist-info\WHEEL
+  creating 'c:\\users\\gssales\\appdata\\local\\pip\\cache\\wheels\\a5\\84\\f4\\5ddc849c7490dc35eada0a0c1501aabbe1ac8ba165e5bc468e\\tmppg02qtqu\\.tmp-262okdi0\\diff_layer_gaussian_rasterization-0.0.0-cp311-cp311-win_amd64.whl' and adding 'build\\bdist.win-amd64\\wheel' to it
+  adding 'diff_layer_gaussian_rasterization/_C.cp311-win_amd64.pyd'
+  adding 'diff_layer_gaussian_rasterization/__init__.py'
+  adding 'diff_layer_gaussian_rasterization-0.0.0.dist-info/licenses/LICENSE.md'
+  adding 'diff_layer_gaussian_rasterization-0.0.0.dist-info/METADATA'
+  adding 'diff_layer_gaussian_rasterization-0.0.0.dist-info/WHEEL'
+  adding 'diff_layer_gaussian_rasterization-0.0.0.dist-info/top_level.txt'
+  adding 'diff_layer_gaussian_rasterization-0.0.0.dist-info/RECORD'
+  removing build\bdist.win-amd64\wheel
+  Building wheel for diff_layer_gaussian_rasterization (pyproject.toml): finished with status 'done'
+  Created wheel for diff_layer_gaussian_rasterization: filename=diff_layer_gaussian_rasterization-0.0.0-cp311-cp311-win_amd64.whl size=338042 sha256=9668ff9300c23145476edc8c7f98d88da125b794a4867424d1babb3461f34e1a
+  Stored in directory: c:\users\gssales\appdata\local\pip\cache\wheels\a5\84\f4\5ddc849c7490dc35eada0a0c1501aabbe1ac8ba165e5bc468e
+Successfully built diff_layer_gaussian_rasterization
+Installing collected packages: diff_layer_gaussian_rasterization
+Successfully installed diff_layer_gaussian_rasterization-0.0.0
