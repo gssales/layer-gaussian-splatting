@@ -55,7 +55,7 @@ class GaussianModel:
         self.rotation_activation = torch.nn.functional.normalize
 
 
-    def __init__(self, sh_degree, optimizer_type="default"):
+    def __init__(self, sh_degree, init_specular=0.01, optimizer_type="default"):
         self.active_sh_degree = 0
         self.optimizer_type = optimizer_type
         self.max_sh_degree = sh_degree  
@@ -77,6 +77,7 @@ class GaussianModel:
         self.env_map = None
         self.env_map_resol = 128
         self.brdf_lut = get_brdf_lut().cuda()
+        self.init_specular = init_specular
 
         self.setup_functions()
 
@@ -195,7 +196,7 @@ class GaussianModel:
         if self.active_sh_degree < self.max_sh_degree:
             self.active_sh_degree += 1
 
-    def create_from_pcd(self, pcd : BasicPointCloud, cam_infos : int, spatial_lr_scale : float, initial_specular = 0.01, initial_roughness = 0.9):
+    def create_from_pcd(self, pcd : BasicPointCloud, cam_infos : int, spatial_lr_scale : float, initial_roughness = 0.9):
         self.spatial_lr_scale = spatial_lr_scale
         fused_point_cloud = torch.tensor(np.asarray(pcd.points)).float().cuda()
         fused_color = RGB2SH(torch.tensor(np.asarray(pcd.colors)).float().cuda())
@@ -211,7 +212,7 @@ class GaussianModel:
         rots[:, 0] = 1
 
         opacities = self.inverse_opacity_activation(0.1 * torch.ones((fused_point_cloud.shape[0], 1), dtype=torch.float, device="cuda"))
-        speculars = self.inverse_specular_activation(initial_specular * torch.ones((fused_point_cloud.shape[0], 1), dtype=torch.float, device="cuda"))
+        speculars = self.inverse_specular_activation(self.init_specular * torch.ones((fused_point_cloud.shape[0], 1), dtype=torch.float, device="cuda"))
         roughness = self.inverse_roughness_activation(initial_roughness * torch.ones((fused_point_cloud.shape[0], 1), dtype=torch.float, device="cuda"))
 
         self._xyz = nn.Parameter(fused_point_cloud.requires_grad_(True))
@@ -330,8 +331,8 @@ class GaussianModel:
         optimizable_tensors = self.replace_tensor_to_optimizer(opacities_new, "opacity")
         self._opacity = optimizable_tensors["opacity"]
         
-    def reset_specular(self, exclusive_msk = None, initial_specular = 0.01):
-        specular_new = self.inverse_specular_activation(torch.max(self.get_specular, torch.ones_like(self.get_specular)*initial_specular))
+    def reset_specular(self, exclusive_msk = None):
+        specular_new = self.inverse_specular_activation(torch.max(self.get_specular, torch.ones_like(self.get_specular)*self.init_specular))
         if exclusive_msk is not None:
             specular_new[exclusive_msk] = self._specular[exclusive_msk]
         optimizable_tensors = self.replace_tensor_to_optimizer(specular_new, "specular")

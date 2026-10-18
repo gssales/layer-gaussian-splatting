@@ -155,6 +155,7 @@ __global__ void preprocessCUDA(int P, int D, int M,
 	const float scale_modifier,
 	const glm::vec4* rotations,
 	const float* opacities,
+	float* input_ts,
 	const float* shs,
 	bool* clamped,
 	const float* cov3D_precomp,
@@ -256,6 +257,8 @@ __global__ void preprocessCUDA(int P, int D, int M,
 
 	// Store some useful helper data for the next steps.
 	depths[idx] = p_view.z;
+	input_ts[idx * NUM_CHANNELS_INPUT_DATA + DEPTH_OFFSET] = p_view.z;
+
 	radii[idx] = my_radius;
 	points_xy_image[idx] = point_image;
 	// Inverse 2D covariance and opacity neatly pack into one float4
@@ -321,6 +324,7 @@ renderCUDA(
 	uint32_t last_contributor = 0;
 	float C[CHANNELS] = { 0 };
 	float out_data[NUM_CHANNELS_INPUT_DATA] = { 0 };
+	float T_invdepth = 1.0f;
 	float expected_invdepth = 0.0f;
 
 	float depth_between = 0.0f;
@@ -391,8 +395,10 @@ renderCUDA(
 
 			for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
 				out_data[ch] += input_ts[collected_id[j] * NUM_CHANNELS_INPUT_DATA + ch] * alpha * T;
+			out_data[DEPTH_OFFSET] += depths[collected_id[j]] * alpha * T;
 
-			expected_invdepth += (1 / depths[collected_id[j]]) * alpha * T;
+			if (T_invdepth > 0.0001f)
+				expected_invdepth += (1 / depths[collected_id[j]]) * alpha * T_invdepth;
 
 			depth_between = (depths[collected_id[j]] - last_depth) / (depths[collected_id[j]]*depths[collected_id[j]]);
 			// if (depth_between > 1.0f)
@@ -406,18 +412,16 @@ renderCUDA(
 						C[ch] = 0.0f;
 					}
 
-					out_ts[layer * H * W * NUM_CHANNELS_INPUT_DATA + ALPHA_OFFSET * H * W + pix_id] = 1.0f - T;
-					out_ts[layer * H * W * NUM_CHANNELS_INPUT_DATA + DEPTH_OFFSET * H * W + pix_id] = expected_invdepth;
-					for (int ch = NORMAL_OFFSET; ch < NUM_CHANNELS_INPUT_DATA; ch++) {
+					for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++) {
 						out_ts[layer * H * W * NUM_CHANNELS_INPUT_DATA + ch * H * W + pix_id] = out_data[ch];
 						out_data[ch] = 0.0f;
 					}
+					out_ts[layer * H * W * NUM_CHANNELS_INPUT_DATA + ALPHA_OFFSET * H * W + pix_id] = 1.0f - T;
 
 					final_T[layer * H * W + pix_id] = T;
 					n_contrib[layer * H * W + pix_id] = contributor;
 
 					T = 1.0f;
-					expected_invdepth = 0.0f;
 				}
 			}
 
@@ -426,6 +430,7 @@ renderCUDA(
 			last_depth = depths[collected_id[j]];
 
 			T = test_T;
+			T_invdepth = T_invdepth * (1 - alpha);
 
 			// Keep track of last range entry to update this
 			// pixel.
@@ -447,10 +452,9 @@ renderCUDA(
 		for (int ch = 0; ch < CHANNELS; ch++) // Assuming 3 channels for RGB
 			out_color[ch * H * W + pix_id] = C[ch];
 
-		out_ts[ALPHA_OFFSET * H * W + pix_id] = 1.0f - T;
-		out_ts[DEPTH_OFFSET * H * W + pix_id] = expected_invdepth;
-		for (int ch = NORMAL_OFFSET; ch < NUM_CHANNELS_INPUT_DATA; ch++)
+		for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
 			out_ts[ch * H * W + pix_id] = out_data[ch];
+		out_ts[ALPHA_OFFSET * H * W + pix_id] = 1.0f - T;
 
 		invdepth[pix_id] = expected_invdepth;// 1. / (expected_depth + T * 1e3);
 	}
@@ -499,6 +503,7 @@ void FORWARD::preprocess(int P, int D, int M,
 	const float scale_modifier,
 	const glm::vec4* rotations,
 	const float* opacities,
+	float* input_ts,
 	const float* shs,
 	bool* clamped,
 	const float* cov3D_precomp,
@@ -527,6 +532,7 @@ void FORWARD::preprocess(int P, int D, int M,
 		scale_modifier,
 		rotations,
 		opacities,
+		input_ts,
 		shs,
 		clamped,
 		cov3D_precomp,

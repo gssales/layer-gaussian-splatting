@@ -1,7 +1,7 @@
 import torch
 
 def depths_to_points(view, depthmap):
-    rays_d = view.get_camera_rays()  # [H, W, 3]
+    rays_d = view.get_camera_rays(scale_intrinsics=True)  # [H, W, 3]
 
     # Camera origin in world coordinates
     R = view.R.T
@@ -23,8 +23,8 @@ def depth_to_normal(view, depth):
     """
     points = depths_to_points(view, depth)
 
-    dx = points[:, 1:-1, 2:, :] - points[:, 1:-1, :-2, :]
-    dy = points[:, 2:, 1:-1, :] - points[:, :-2, 1:-1, :]
+    dx = points[:, 2:, 1:-1, :] - points[:, :-2, 1:-1, :]
+    dy = points[:, 1:-1, 2:, :] - points[:, 1:-1, :-2, :]
 
     normals = torch.nn.functional.normalize(torch.cross(dx, dy, dim=-1), dim=-1)
 

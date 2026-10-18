@@ -13,10 +13,11 @@ import torch
 from torch import nn
 import numpy as np
 from utils.graphics_utils import getWorld2View2, getProjectionMatrix
-from utils.general_utils import PILtoTorch, sample_camera_rays
+from utils.general_utils import PILtoTorch
 import cv2
 
-pixel_camera = None
+# Module-level cache
+pixel_camera_cache = {}
 class Camera(nn.Module):
     def __init__(self, resolution, colmap_id, R, T, K, FoVx, FoVy, depth_params, image, invdepthmap,
                  image_name, uid,
@@ -97,27 +98,58 @@ class Camera(nn.Module):
     def HWKRT(self):
         return (self.image_height, self.image_width, self.K, self.R, self.T)
 
-    def get_camera_rays(self):
+    def get_camera_rays(self, scale_intrinsics=False):
         R = self.R.T # NOTE!!! the R rot matrix is transposed save in 3DGS
         
         global pixel_camera
         H, W = self.image_height, self.image_width
-        if pixel_camera is None or pixel_camera.shape[0] != H:
-            K = self.K.astype(np.float32)
-            i, j = np.meshgrid(np.arange(W, dtype=np.float32),
-                            np.arange(H, dtype=np.float32),
-                            indexing='xy')
-            xy1 = np.stack([i, j, np.ones_like(i)], axis=2)
-            pixel_camera = np.dot(xy1, np.linalg.inv(K).T)
-            pixel_camera = torch.tensor(pixel_camera).cuda()
+        device = self.world_view_transform.device
+        dtype = self.world_view_transform.dtype
+        K = torch.as_tensor(
+            self.K, device=device, dtype=dtype
+        ).clone()
 
-        T = self.T
+        if scale_intrinsics:
+            # Assumes the principal point is at the original image center.
+            K_width = self.K[0, 2] * 2
+            K_height = self.K[1, 2] * 2
+
+            sx = W / K_width
+            sy = H / K_height
+
+            K[0, 0] *= sx
+            K[0, 1] *= sx
+            K[0, 2] *= sx
+
+            K[1, 0] *= sy
+            K[1, 1] *= sy
+            K[1, 2] *= sy
+
+        # Cache key distinguishes dimensions and intrinsic configuration.
+        cache_key = (
+            H,
+            W,
+            scale_intrinsics
+        )
+
+        if cache_key not in pixel_camera_cache:
+            i, j = torch.meshgrid(
+                torch.arange(W, device=device, dtype=dtype),
+                torch.arange(H, device=device, dtype=dtype),
+                indexing="xy",
+            )
+
+            xy1 = torch.stack([i, j, torch.ones_like(i)], dim=-1)
+            pixel_camera_cache[cache_key] = xy1 @ torch.linalg.inv(K).T
+
+        pixel_camera = pixel_camera_cache[cache_key]
+
+        T = torch.as_tensor(self.T, device=device, dtype=dtype)
         rays_o = (-R.T @ T.unsqueeze(-1)).flatten()
         pixel_world = (pixel_camera - T[None, None]).reshape(-1, 3) @ R
         rays_d = pixel_world - rays_o[None]
-        rays_d = rays_d / torch.norm(rays_d, dim=1, keepdim=True)
-        rays_d = rays_d.reshape(H,W,3)
-        return rays_d
+        rays_d = torch.nn.functional.normalize(rays_d, dim=-1)
+        return rays_d.reshape(H, W, 3)
         
 class MiniCam:
     def __init__(self, width, height, fovy, fovx, znear, zfar, world_view_transform, full_proj_transform):

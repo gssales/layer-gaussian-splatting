@@ -83,8 +83,8 @@ class OptimizationParams(ParamGroup):
         self.position_lr_delay_mult = 0.01
         self.position_lr_max_steps = 30_000
         self.feature_lr = 0.0025
-        self.opacity_lr = 0.025
-        self.specular_lr = 0.006
+        self.opacity_lr = 0.05
+        self.specular_lr = 0.01
         self.roughness_lr = 0.01
         self.scaling_lr = 0.005
         self.rotation_lr = 0.001
@@ -106,6 +106,7 @@ class OptimizationParams(ParamGroup):
         self.random_background = False
         self.optimizer_type = "default"
 
+        self.init_specular = 0.1
         self.refl_from_iter = 500
         self.feature_rest_from_iter = 7_000
         self.opac_lr0_interval = 200

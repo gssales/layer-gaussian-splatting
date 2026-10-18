@@ -39,7 +39,7 @@ namespace CudaRasterizer
 			const float* shs,
 			const float* colors_precomp,
 			const float* opacities,
-			const float* input_ts,
+			float* input_ts,
 			const float* scales,
 			const float scale_modifier,
 			const float* rotations,

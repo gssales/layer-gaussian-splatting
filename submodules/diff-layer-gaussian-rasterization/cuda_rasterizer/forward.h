@@ -27,6 +27,7 @@ namespace FORWARD
 		const float scale_modifier,
 		const glm::vec4* rotations,
 		const float* opacities,
+	  float* input_ts,
 		const float* shs,
 		bool* clamped,
 		const float* cov3D_precomp,

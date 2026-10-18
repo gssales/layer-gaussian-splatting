@@ -49,7 +49,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
     first_iter = 0
     tb_writer = prepare_output_and_logger(dataset)
-    gaussians = GaussianModel(dataset.sh_degree, opt.optimizer_type)
+    gaussians = GaussianModel(dataset.sh_degree, opt.init_specular, opt.optimizer_type)
     scene = Scene(dataset, gaussians, shuffle=False)
     gaussians.training_setup(opt)
     if checkpoint:
@@ -167,8 +167,8 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             surf_normal = render_pkg['surf_normal']
             normal_error = (1 - (rend_normal * surf_normal).sum(dim=0))[None]
             # normal_error = normal_error * render_pkg['alpha_map']
-            if opt.env_scope_radius > 0:
-                normal_error = normal_error * env_scope_mask
+            # if opt.env_scope_radius > 0:
+            #     normal_error = normal_error * env_scope_mask
             normal_loss = opt.lambda_normal * (normal_error).mean()
             loss += normal_loss
         else:
@@ -215,7 +215,8 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                     densification_interval = opt.densification_interval
 
                 if iteration > opt.densify_from_iter and iteration % densification_interval == 0:
-                    size_threshold = 20 if iteration > opt.opacity_reset_interval else None
+                    # size_threshold = 20 if iteration > opt.opacity_reset_interval else None
+                    size_threshold = None
                     gaussians.densify_and_prune(opt.densify_grad_threshold, 0.005, scene.cameras_mean, scene.cameras_extent, size_threshold, radii)
                                 
                 opacity_reset_0 = False
@@ -248,7 +249,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                     
             if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= color_sabotage_until_iter):
                 refl = gaussians.get_specular
-                color_mask = (refl > 0.1).flatten()                        
+                color_mask = (refl > 0.05).flatten()                        
                 outside_msk = get_outside_msk()
                 if outside_msk is not None:
                     color_mask = torch.logical_or(color_mask, outside_msk)
