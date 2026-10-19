@@ -32,6 +32,8 @@ def get_refl_color2(envmap: torch.Tensor, cam: Camera, normal_map, roughness_map
     return outcolor
 
 def get_refl_color(envmap: torch.Tensor, cam: Camera, normal_map, roughness_map):
+    normal_map = normal_map.permute(0,2,3,1)
+    roughness_map = roughness_map.permute(0,2,3,1)
     rays_d = cam.get_camera_rays()
     rays_d = reflection(rays_d, normal_map)
     return torch.sigmoid(envmap(rays_d, roughness_map.squeeze(-1).contiguous()))
@@ -121,7 +123,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
 
     # Rasterize visible Gaussians to image, obtain their radii (on screen). 
     if separate_sh:
-        rendered_image, radii, depth_image = rasterizer(
+        rendered_image, radii, inv_depth = rasterizer(
             means3D = means3D,
             means2D = means2D,
             dc = dc,
@@ -132,7 +134,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
             rotations = rotations,
             cov3D_precomp = cov3D_precomp)
     else:
-        rendered_image, radii, depth_image, depth_stats, out_ts = rasterizer(
+        rendered_image, radii, inv_depth, depth_stats, out_ts = rasterizer(
             means3D = means3D,
             means2D = means2D,
             shs = shs,
@@ -159,14 +161,13 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
     env_scope_mask = out_ts[:,7:8]
 
     if reflection_training:
-        normalized_normal_map = normal_map.permute(0,2,3,1)
-        normalized_normal_map = normalized_normal_map / torch.norm(normalized_normal_map, dim=-1, keepdim=True).clamp(min=1e-6)
+        normalized_normal_map = (normal_map.permute(0,2,3,1) / torch.norm(normal_map.permute(0,2,3,1), dim=-1, keepdim=True).clamp(min=1e-6)).permute(0,3,1,2)
 
-        rough_map = torch.zeros_like(roughness_map)
-        refl_color = get_refl_color(pc.get_envmap, viewpoint_camera, normalized_normal_map, rough_map.permute(0,2,3,1))
-        # reflectance = get_brdf_reflectance(pc.get_brdf_lut, viewpoint_camera.get_camera_rays(), rendered_image, specular_map, roughness_map, normal_map.detach())
+        r_map = torch.zeros_like(roughness_map)
+        refl_color = get_refl_color(pc.get_envmap, viewpoint_camera, normalized_normal_map, r_map)
+        reflectance = get_brdf_reflectance(pc.get_brdf_lut, viewpoint_camera.get_camera_rays(), rendered_image, specular_map, roughness_map, normalized_normal_map.detach())
 
-        final_image_layers = rendered_image * (1 - specular_map) + refl_color * specular_map #* reflectance
+        final_image_layers = rendered_image * (1 - specular_map) + refl_color * specular_map * reflectance
         final_image = final_image_layers.sum(dim=0)
     else:
         refl_color = torch.zeros_like(rendered_image)
@@ -175,12 +176,12 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
     render_normal = normal_map.sum(dim=0, keepdim=True)
 
     # assume the depth points form the 'surface' and generate psudo surface normal for regularizations.
-    render_alpha = alpha_map.sum(dim=0, keepdim=True)
-    render_depth = depth_map.sum(dim=0, keepdim=True)
-    render_depth = render_depth / render_alpha.clamp(min=1e-3, max=1.0)
+    # render_alpha = alpha_map.sum(dim=0, keepdim=True)
+    # render_depth = depth_map.sum(dim=0, keepdim=True)
+    render_depth = depth_map / alpha_map.clamp(min=1e-3, max=1.0)
     render_depth = torch.nan_to_num(render_depth, 0, 0)
     surf_normal = depth_to_normal(viewpoint_camera, render_depth)
-    surf_normal = surf_normal * (render_alpha).detach()
+    surf_normal = surf_normal * (alpha_map).detach()
 
     # Those Gaussians that were frustum culled or had a radius of 0 were not visible.
     # They will be excluded from value updates used in the splitting criteria.
@@ -188,6 +189,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
     out = {
         "render": final_image,
         "render_layers": rendered_image,
+        "inv_depth": inv_depth,
         "specular_map" : specular_map,
         "roughness_map" : roughness_map,
         "refl_color" : refl_color,

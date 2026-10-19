@@ -17,7 +17,7 @@ from utils.general_utils import PILtoTorch
 import cv2
 
 # Module-level cache
-pixel_camera_cache = {}
+pixel_camera = None
 class Camera(nn.Module):
     def __init__(self, resolution, colmap_id, R, T, K, FoVx, FoVy, depth_params, image, invdepthmap,
                  image_name, uid,
@@ -98,7 +98,7 @@ class Camera(nn.Module):
     def HWKRT(self):
         return (self.image_height, self.image_width, self.K, self.R, self.T)
 
-    def get_camera_rays(self, scale_intrinsics=False):
+    def get_camera_rays(self):
         R = self.R.T # NOTE!!! the R rot matrix is transposed save in 3DGS
         
         global pixel_camera
@@ -109,30 +109,7 @@ class Camera(nn.Module):
             self.K, device=device, dtype=dtype
         ).clone()
 
-        if scale_intrinsics:
-            # Assumes the principal point is at the original image center.
-            K_width = self.K[0, 2] * 2
-            K_height = self.K[1, 2] * 2
-
-            sx = W / K_width
-            sy = H / K_height
-
-            K[0, 0] *= sx
-            K[0, 1] *= sx
-            K[0, 2] *= sx
-
-            K[1, 0] *= sy
-            K[1, 1] *= sy
-            K[1, 2] *= sy
-
-        # Cache key distinguishes dimensions and intrinsic configuration.
-        cache_key = (
-            H,
-            W,
-            scale_intrinsics
-        )
-
-        if cache_key not in pixel_camera_cache:
+        if pixel_camera is None:
             i, j = torch.meshgrid(
                 torch.arange(W, device=device, dtype=dtype),
                 torch.arange(H, device=device, dtype=dtype),
@@ -140,9 +117,7 @@ class Camera(nn.Module):
             )
 
             xy1 = torch.stack([i, j, torch.ones_like(i)], dim=-1)
-            pixel_camera_cache[cache_key] = xy1 @ torch.linalg.inv(K).T
-
-        pixel_camera = pixel_camera_cache[cache_key]
+            pixel_camera = xy1 @ torch.linalg.inv(K).T
 
         T = torch.as_tensor(self.T, device=device, dtype=dtype)
         rays_o = (-R.T @ T.unsqueeze(-1)).flatten()

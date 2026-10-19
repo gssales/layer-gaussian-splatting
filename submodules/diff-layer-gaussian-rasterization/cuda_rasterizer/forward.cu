@@ -239,10 +239,18 @@ __global__ void preprocessCUDA(int P, int D, int M,
 	float lambda1 = mid + sqrt(max(0.1f, mid * mid - det));
 	float lambda2 = mid - sqrt(max(0.1f, mid * mid - det));
 	float my_radius = ceil(3.f * sqrt(max(lambda1, lambda2)));
+
+	// Updated: Compute extent in screen space by identifying exact
+	// screen-space tile.overlap with Gaussian.
+	// No longer need radius
 	float2 point_image = { ndc2Pix(p_proj.x, W), ndc2Pix(p_proj.y, H) };
-	uint2 rect_min, rect_max;
-	getRect(point_image, my_radius, rect_min, rect_max, grid);
-	if ((rect_max.x - rect_min.x) * (rect_max.y - rect_min.y) == 0)
+	float4 con_o = { conic.x, conic.y, conic.z, opacities[idx] * h_convolution_scaling };
+	// Only counts tiles touched when nullptr is passed as array argment.
+	uint32_t tiles_count = duplicateToTilesTouched(
+			point_image, con_o, grid,
+			0, 0, 0,
+			nullptr, nullptr);
+	if (tiles_count == 0)
 		return;
 
 	// If colors have been precomputed, use them, otherwise convert
@@ -261,14 +269,9 @@ __global__ void preprocessCUDA(int P, int D, int M,
 
 	radii[idx] = my_radius;
 	points_xy_image[idx] = point_image;
-	// Inverse 2D covariance and opacity neatly pack into one float4
-	float opacity = opacities[idx];
 
-
-	conic_opacity[idx] = { conic.x, conic.y, conic.z, opacity * h_convolution_scaling };
-
-
-	tiles_touched[idx] = (rect_max.y - rect_min.y) * (rect_max.x - rect_min.x);
+	conic_opacity[idx] = con_o;
+	tiles_touched[idx] = tiles_count;
 }
 
 // Main rasterization method. Collaboratively works on one tile per
@@ -397,14 +400,14 @@ renderCUDA(
 				out_data[ch] += input_ts[collected_id[j] * NUM_CHANNELS_INPUT_DATA + ch] * alpha * T;
 			out_data[DEPTH_OFFSET] += depths[collected_id[j]] * alpha * T;
 
-			if (T_invdepth > 0.0001f)
+			if (layer < 1 && T_invdepth > 0.0001f)
 				expected_invdepth += (1 / depths[collected_id[j]]) * alpha * T_invdepth;
 
 			depth_between = (depths[collected_id[j]] - last_depth) / (depths[collected_id[j]]*depths[collected_id[j]]);
 			// if (depth_between > 1.0f)
 			// 	printf("depth_between: %f, last_depth: %f, current_depth: %f\n", depth_between, last_depth, depths[collected_id[j]]);
 
-			if (layer < K_LAYERS-1 && depth_between >= 0.005f) {
+			if (layer < K_LAYERS-1 && depth_between >= 0.0025f) {
 				if (T <= 0.5f && T > 0.1f) {
 					layer = 1;
 					for (int ch = 0; ch < CHANNELS; ch++) {

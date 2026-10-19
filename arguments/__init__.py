@@ -57,6 +57,7 @@ class ModelParams(ParamGroup):
         self._depths = ""
         self._resolution = -1
         self._white_background = False
+        self.cubemap_resol = 128
         self.train_test_exp = False
         self.data_device = "cuda"
         self.eval = False
@@ -84,7 +85,7 @@ class OptimizationParams(ParamGroup):
         self.position_lr_max_steps = 30_000
         self.feature_lr = 0.0025
         self.opacity_lr = 0.05
-        self.specular_lr = 0.01
+        self.specular_lr = 0.006
         self.roughness_lr = 0.01
         self.scaling_lr = 0.005
         self.rotation_lr = 0.001
@@ -106,7 +107,7 @@ class OptimizationParams(ParamGroup):
         self.random_background = False
         self.optimizer_type = "default"
 
-        self.init_specular = 0.1
+        self.init_specular = 1e-2
         self.refl_from_iter = 500
         self.feature_rest_from_iter = 7_000
         self.opac_lr0_interval = 200

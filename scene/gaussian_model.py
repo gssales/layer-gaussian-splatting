@@ -55,7 +55,7 @@ class GaussianModel:
         self.rotation_activation = torch.nn.functional.normalize
 
 
-    def __init__(self, sh_degree, init_specular=0.01, optimizer_type="default"):
+    def __init__(self, sh_degree, init_specular=0.01, init_cubemap_resol=128, optimizer_type="default"):
         self.active_sh_degree = 0
         self.optimizer_type = optimizer_type
         self.max_sh_degree = sh_degree  
@@ -75,7 +75,7 @@ class GaussianModel:
         self.spatial_lr_scale = 0
         
         self.env_map = None
-        self.env_map_resol = 128
+        self.env_map_resol = init_cubemap_resol
         self.brdf_lut = get_brdf_lut().cuda()
         self.init_specular = init_specular
 
@@ -229,7 +229,8 @@ class GaussianModel:
         exposure = torch.eye(3, 4, device="cuda")[None].repeat(len(cam_infos), 1, 1)
         self._exposure = nn.Parameter(exposure.requires_grad_(True))
 
-        levels = 1
+        levels = int(np.log2(self.env_map_resol)) + 1
+        # levels = 1
         env_map = CubemapMipEncoder(n_levels=levels, max_level=levels, resolution=self.env_map_resol, rand_init=True)
         self.env_map = env_map.cuda()
 
@@ -337,6 +338,13 @@ class GaussianModel:
             specular_new[exclusive_msk] = self._specular[exclusive_msk]
         optimizable_tensors = self.replace_tensor_to_optimizer(specular_new, "specular")
         self._specular = optimizable_tensors["specular"]
+
+    def reset_roughness(self, exclusive_msk = None):
+        roughness_new = self.inverse_roughness_activation(torch.min(self.get_roughness, torch.ones_like(self.get_roughness)*0.9))
+        if exclusive_msk is not None:
+            roughness_new[exclusive_msk] = self._roughness[exclusive_msk]
+        optimizable_tensors = self.replace_tensor_to_optimizer(roughness_new, "roughness")
+        self._roughness = optimizable_tensors["roughness"]
         
     def dist_color(self, noise_range=0.4, exclusive_msk = None):
         dcc = self._features_dc.clone()

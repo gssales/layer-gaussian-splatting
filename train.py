@@ -49,7 +49,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
     first_iter = 0
     tb_writer = prepare_output_and_logger(dataset)
-    gaussians = GaussianModel(dataset.sh_degree, opt.init_specular, opt.optimizer_type)
+    gaussians = GaussianModel(dataset.sh_degree, opt.init_specular, dataset.cubemap_resol, opt.optimizer_type)
     scene = Scene(dataset, gaussians, shuffle=False)
     gaussians.training_setup(opt)
     if checkpoint:
@@ -146,10 +146,14 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             refl_msk_loss = refls[get_outside_msk()].mean()
             loss += refl_mask_loss_weight * refl_msk_loss
 
+            roughness = gaussians.get_roughness
+            roughness_msk_loss = roughness[get_outside_msk()].mean()
+            loss += refl_mask_loss_weight * roughness_msk_loss
+
         # Depth regularization
         Ll1depth_pure = 0.0
         if depth_l1_weight(iteration) > 0 and viewpoint_cam.depth_reliable:
-            invDepth = render_pkg["depth"]
+            invDepth = render_pkg["inv_depth"]
             mono_invdepth = viewpoint_cam.invdepthmap.cuda()
             depth_mask = viewpoint_cam.depth_mask.cuda()
 
@@ -162,11 +166,10 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
         env_scope_mask = render_pkg["env_scope_mask"] if opt.env_scope_radius > 0 else None
          # regularization
-        if opt.lambda_normal > 0 and iteration > 500:
-            rend_normal  = render_pkg['render_normal']
+        if opt.lambda_normal > 0:
+            rend_normal  = render_pkg['normal_map']
             surf_normal = render_pkg['surf_normal']
-            normal_error = (1 - (rend_normal * surf_normal).sum(dim=0))[None]
-            # normal_error = normal_error * render_pkg['alpha_map']
+            normal_error = (1 - (rend_normal * surf_normal).sum(dim=1))[None]
             # if opt.env_scope_radius > 0:
             #     normal_error = normal_error * env_scope_mask
             normal_loss = opt.lambda_normal * (normal_error).mean()
@@ -201,7 +204,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                 scene.save(iteration)
 
             if iteration in [50, 100, 500] or iteration % 1000 == 0:
-                progress_report(iteration, scene, render, (pipe, background, 1., SPARSE_ADAM_AVAILABLE, None, dataset.train_test_exp, True, scene, get_outside_msk()))
+                progress_report(iteration, scene, render, (pipe, background, 1., SPARSE_ADAM_AVAILABLE, None, dataset.train_test_exp, iteration > opt.refl_from_iter, scene, get_outside_msk()))
 
             # Densification
             if iteration < densify_until_iteration:
@@ -215,8 +218,8 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                     densification_interval = opt.densification_interval
 
                 if iteration > opt.densify_from_iter and iteration % densification_interval == 0:
-                    # size_threshold = 20 if iteration > opt.opacity_reset_interval else None
-                    size_threshold = None
+                    size_threshold = 20 if iteration > opt.opacity_reset_interval else None
+                    # size_threshold = None
                     gaussians.densify_and_prune(opt.densify_grad_threshold, 0.005, scene.cameras_mean, scene.cameras_extent, size_threshold, radii)
                                 
                 opacity_reset_0 = False
@@ -243,13 +246,14 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                         gaussians.reset_scale(enlarge_scale=1.5, exclusive_msk=scale_mask)
 
                         gaussians.reset_specular()
+                        gaussians.reset_roughness()
                         
                         if opt.opac_lr0_interval > 0 and iteration != normal_prop_until_iter:
                             gaussians.set_opacity_lr(0.0)
                     
             if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= color_sabotage_until_iter):
                 refl = gaussians.get_specular
-                color_mask = (refl > 0.05).flatten()                        
+                color_mask = (refl > 0.1).flatten()                        
                 outside_msk = get_outside_msk()
                 if outside_msk is not None:
                     color_mask = torch.logical_or(color_mask, outside_msk)
