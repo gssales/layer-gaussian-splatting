@@ -17,7 +17,9 @@ namespace cg = cooperative_groups;
 
 // Forward method for converting the input spherical harmonics
 // coefficients of each Gaussian to a simple RGB color.
-__device__ glm::vec3 computeColorFromSH(int idx, int deg, int max_coeffs, const glm::vec3* means, glm::vec3 campos, const float* shs, bool* clamped)
+__device__ glm::vec4 computeColorFromSH(int idx, int deg, int max_coeffs, 
+			const glm::vec3* means, glm::vec3 campos, const float* shs, 
+			const float* opacities, bool* clamped)
 {
 	// The implementation is loosely based on code for 
 	// "Differentiable Point-Based Radiance Fields for 
@@ -26,8 +28,9 @@ __device__ glm::vec3 computeColorFromSH(int idx, int deg, int max_coeffs, const 
 	glm::vec3 dir = pos - campos;
 	dir = dir / glm::length(dir);
 
-	glm::vec3* sh = ((glm::vec3*)shs) + idx * max_coeffs;
-	glm::vec3 result = SH_C0 * sh[0];
+	glm::vec4* sh = ((glm::vec4*)shs) + idx * max_coeffs;
+	glm::vec4 result = SH_C0 * sh[0];
+	result[3] = opacities[idx];
 
 	if (deg > 0)
 	{
@@ -60,7 +63,7 @@ __device__ glm::vec3 computeColorFromSH(int idx, int deg, int max_coeffs, const 
 			}
 		}
 	}
-	result += 0.5f;
+	result += glm::vec4(0.5f, 0.5f, 0.5f, 0.0f);
 
 	// RGB colors are clamped to positive values. If values are
 	// clamped, we need to keep track of this for the backward pass.
@@ -240,11 +243,23 @@ __global__ void preprocessCUDA(int P, int D, int M,
 	float lambda2 = mid - sqrt(max(0.1f, mid * mid - det));
 	float my_radius = ceil(3.f * sqrt(max(lambda1, lambda2)));
 
+	float opacity = opacities[idx];
+	// If colors have been precomputed, use them, otherwise convert
+	// spherical harmonics coefficients to RGB color.
+	if (colors_precomp == nullptr)
+	{
+		glm::vec4 result = computeColorFromSH(idx, D, M, (glm::vec3*)orig_points, *cam_pos, shs, opacities, clamped);
+		rgb[idx * C + 0] = result.x;
+		rgb[idx * C + 1] = result.y;
+		rgb[idx * C + 2] = result.z;
+		opacity = result.w;
+	}
+
 	// Updated: Compute extent in screen space by identifying exact
 	// screen-space tile.overlap with Gaussian.
 	// No longer need radius
 	float2 point_image = { ndc2Pix(p_proj.x, W), ndc2Pix(p_proj.y, H) };
-	float4 con_o = { conic.x, conic.y, conic.z, opacities[idx] * h_convolution_scaling };
+	float4 con_o = { conic.x, conic.y, conic.z, opacity * h_convolution_scaling };
 	// Only counts tiles touched when nullptr is passed as array argment.
 	uint32_t tiles_count = duplicateToTilesTouched(
 			point_image, con_o, grid,
@@ -252,16 +267,6 @@ __global__ void preprocessCUDA(int P, int D, int M,
 			nullptr, nullptr);
 	if (tiles_count == 0)
 		return;
-
-	// If colors have been precomputed, use them, otherwise convert
-	// spherical harmonics coefficients to RGB color.
-	if (colors_precomp == nullptr)
-	{
-		glm::vec3 result = computeColorFromSH(idx, D, M, (glm::vec3*)orig_points, *cam_pos, shs, clamped);
-		rgb[idx * C + 0] = result.x;
-		rgb[idx * C + 1] = result.y;
-		rgb[idx * C + 2] = result.z;
-	}
 
 	// Store some useful helper data for the next steps.
 	depths[idx] = p_view.z;

@@ -20,35 +20,43 @@ __device__ __forceinline__ float sq(float x) { return x * x; }
 
 // Backward pass for conversion of spherical harmonics to RGB for
 // each Gaussian.
-__device__ void computeColorFromSH(int idx, int deg, int max_coeffs, const glm::vec3* means, glm::vec3 campos, const float* shs, const bool* clamped, const glm::vec3* dL_dcolor, glm::vec3* dL_dmeans, glm::vec3* dL_dshs)
+__device__ void computeColorFromSH(int idx, int deg, int max_coeffs, 
+			const glm::vec3* means, glm::vec3 campos, const float* shs, 
+			const bool* clamped, const glm::vec3* dL_dcolor, 
+			glm::vec3* dL_dmeans, glm::vec4* dL_dshs, float* dL_dopacities)
 {
 	// Compute intermediate values, as it is done during forward
 	glm::vec3 pos = means[idx];
 	glm::vec3 dir_orig = pos - campos;
 	glm::vec3 dir = dir_orig / glm::length(dir_orig);
 
-	glm::vec3* sh = ((glm::vec3*)shs) + idx * max_coeffs;
+	glm::vec4* sh = ((glm::vec4*)shs) + idx * max_coeffs;
 
 	// Use PyTorch rule for clamping: if clamping was applied,
 	// gradient becomes 0.
-	glm::vec3 dL_dRGB = dL_dcolor[idx];
+	glm::vec4 dL_dRGB = glm::vec4(dL_dcolor[idx], dL_dopacities[idx]);
 	dL_dRGB.x *= clamped[3 * idx + 0] ? 0 : 1;
 	dL_dRGB.y *= clamped[3 * idx + 1] ? 0 : 1;
 	dL_dRGB.z *= clamped[3 * idx + 2] ? 0 : 1;
 
-	glm::vec3 dRGBdx(0, 0, 0);
-	glm::vec3 dRGBdy(0, 0, 0);
-	glm::vec3 dRGBdz(0, 0, 0);
+	glm::vec4 dRGBdx(0.0f);
+	glm::vec4 dRGBdy(0.0f);
+	glm::vec4 dRGBdz(0.0f);
 	float x = dir.x;
 	float y = dir.y;
 	float z = dir.z;
 
 	// Target location for this Gaussian to write SH gradients to
-	glm::vec3* dL_dsh = dL_dshs + idx * max_coeffs;
+	glm::vec4* dL_dsh = dL_dshs + idx * max_coeffs;
 
 	// No tricks here, just high school-level calculus.
 	float dRGBdsh0 = SH_C0;
-	dL_dsh[0] = dRGBdsh0 * dL_dRGB;
+	dL_dsh[0] = glm::vec4(
+    dRGBdsh0 * dL_dRGB.x,
+    dRGBdsh0 * dL_dRGB.y,
+    dRGBdsh0 * dL_dRGB.z,
+    0.0f
+	);
 	if (deg > 0)
 	{
 		float dRGBdsh1 = -SH_C1 * y;
@@ -126,6 +134,7 @@ __device__ void computeColorFromSH(int idx, int deg, int max_coeffs, const glm::
 			}
 		}
 	}
+	dL_dopacities[idx] += dL_dRGB.w;
 
 	// The view direction is an input to the computation. View direction
 	// is influenced by the Gaussian's mean, so SHs gradients
@@ -441,7 +450,7 @@ __global__ void preprocessCUDA(
 
 	// Compute gradient updates due to computing colors from SHs
 	if (shs)
-		computeColorFromSH(idx, D, M, (glm::vec3*)means, *campos, shs, clamped, (glm::vec3*)dL_dcolor, (glm::vec3*)dL_dmeans, (glm::vec3*)dL_dsh);
+		computeColorFromSH(idx, D, M, (glm::vec3*)means, *campos, shs, clamped, (glm::vec3*)dL_dcolor, (glm::vec3*)dL_dmeans, (glm::vec4*)dL_dsh, dL_dopacity);
 
 	// Compute gradient updates due to computing covariance from scale/rotation
 	if (scales)
