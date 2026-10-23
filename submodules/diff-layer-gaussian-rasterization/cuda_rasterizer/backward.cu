@@ -467,6 +467,7 @@ renderCUDA(
 	const float* __restrict__ bg_color,
 	const float2* __restrict__ points_xy_image,
 	const float4* __restrict__ conic_opacity,
+	const float* __restrict__ opacities,
 	const float* __restrict__ colors,
 	const float* __restrict__ input_ts,
 	const float* __restrict__ depths,
@@ -513,14 +514,16 @@ renderCUDA(
 	float T_final = inside ? final_Ts[pix_id] : 0;
 	float T = T_final;
 
+	float T_opactity_final = inside ? final_Ts[H * W + pix_id] : 0;
+	float T_opactity = T_opactity_final;
+
 	// We start from the back. The ID of the last contributing
 	// Gaussian is known from each pixel from the forward.
 	uint32_t contributor = toDo;
 	const int last_contributor = inside ? n_contrib[pix_id] : 0;
 	const int next_layer_contributor = inside ? n_contrib[1 * H * W + pix_id] : 0;
-	const float next_layer_T = inside ? final_Ts[1 * H * W + pix_id] : 0;
-	// if (pix_id == 0)
-	// printf("contributor: %d, last_contributor: %d, next_layer_contributor: %d, next_layer_T: %f\n", contributor, last_contributor, next_layer_contributor, next_layer_T);
+	const float next_layer_T 				 = inside ? final_Ts[1 * H * W * 2 + 0 * H * W + pix_id] : 0;
+	const float next_layer_T_opacity = inside ? final_Ts[1 * H * W * 2 + 1 * H * W + pix_id] : 0;
 
 	int layer = 0;
 	float accum_rec[K_LAYERS * C] = { 0 };
@@ -541,6 +544,7 @@ renderCUDA(
 				dL_dinput_item[l * NUM_CHANNELS_INPUT_DATA + i] = dL_dout_ts[l * NUM_CHANNELS_INPUT_DATA * H * W + i * H * W + pix_id];
 	}
 
+	float last_sh_alpha = 0;
 	float last_alpha = 0;
 	float last_color[K_LAYERS * C] = { 0 };
 	float last_invdepth = 0;
@@ -591,46 +595,53 @@ renderCUDA(
 				layer++;
 				T = next_layer_T;
 				T_final = next_layer_T;
+				T_opactity = next_layer_T_opacity;
+				T_opactity_final = next_layer_T_opacity;
 			}
 
 			// Compute blending values, as before.
 			const float2 xy = collected_xy[j];
 			const float2 d = { xy.x - pixf.x, xy.y - pixf.y };
 			const float4 con_o = collected_conic_opacity[j];
+			const float opacity = opacities[collected_id[j]];
 			const float power = -0.5f * (con_o.x * d.x * d.x + con_o.z * d.y * d.y) - con_o.y * d.x * d.y;
 			if (power > 0.0f)
 				continue;
 
 			const float G = exp(power);
-			const float alpha = min(0.99f, con_o.w * G);
+			const float sh_alpha = min(0.99f, con_o.w * G);
+			const float alpha = min(0.99f, opacity * G);
 			if (alpha < 1.0f / 255.0f)
 				continue;
 
-			T = T / (1.f - alpha);
+			T = T / (1.f - sh_alpha);
+			T_opactity = T_opactity / (1.f - alpha);
+			const float dchannel_dcolor_sh = sh_alpha * T;
 			const float dchannel_dcolor = alpha * T;
 
 			// Propagate gradients to per-Gaussian colors and keep
 			// gradients w.r.t. alpha (blending factor for a Gaussian/pixel
 			// pair).
+			float dL_dsh_alpha = 0.0f;
 			float dL_dalpha = 0.0f;
 			const int global_id = collected_id[j];
 			for (int ch = 0; ch < C; ch++)
 			{
 				const float c = collected_colors[ch * BLOCK_SIZE + j];
 				// Update last color (to be used in the next iteration)
-				accum_rec[ch] = last_alpha * last_color[layer * C + ch] + (1.f - last_alpha) * accum_rec[ch];
+				accum_rec[ch] = last_sh_alpha * last_color[layer * C + ch] + (1.f - last_sh_alpha) * accum_rec[ch];
 				last_color[ch] = c;
 
 				const float dL_dchannel = dL_dpixel[ch];
-				dL_dalpha += (c - accum_rec[ch]) * dL_dchannel;
+				dL_dsh_alpha += (c - accum_rec[ch]) * dL_dchannel;
 				// Update the gradients w.r.t. color of the Gaussian. 
 				// Atomic, since this pixel is just one of potentially
 				// many that were affected by this Gaussian.
-				atomicAdd(&(dL_dcolors[global_id * C + ch]), dchannel_dcolor * dL_dchannel);
+				atomicAdd(&(dL_dcolors[global_id * C + ch]), dchannel_dcolor_sh * dL_dchannel);
 			}
 			// Propagate gradients from inverse depth to alphaas and
 			// per Gaussian inverse depths
-			if (dL_dinvdepths)
+			if (layer == 0)
 			{
 			const float invd = 1.f / collected_depths[j];
 			accum_invdepth_rec = last_alpha * last_invdepth + (1.f - last_alpha) * accum_invdepth_rec;
@@ -648,20 +659,23 @@ renderCUDA(
 				atomicAdd(&(dL_dinput_ts[global_id * NUM_CHANNELS_INPUT_DATA + i]), dchannel_dcolor * dL_dinput_item[i]);
 			}
 
-			dL_dalpha *= T;
+			dL_dalpha *= T_opactity;
+			dL_dsh_alpha *= T;
 			// Update last alpha (to be used in the next iteration)
 			last_alpha = alpha;
+			last_sh_alpha = sh_alpha;
 
 			// Account for fact that alpha also influences how much of
 			// the background color is added if nothing left to blend
-			float bg_dot_dpixel = 0;
-			for (int i = 0; i < C; i++)
-				bg_dot_dpixel += bg_color[i] * dL_dpixel[i];
-			dL_dalpha += (-T_final / (1.f - alpha)) * bg_dot_dpixel;
+			// float bg_dot_dpixel = 0;
+			// for (int i = 0; i < C; i++)
+			// 	bg_dot_dpixel += bg_color[i] * dL_dpixel[i];
+			// dL_dalpha += (-T_final / (1.f - alpha)) * bg_dot_dpixel;
 
 
 			// Helpful reusable temporary variables
-			const float dL_dG = con_o.w * dL_dalpha;
+			const float dL_dG_sh = con_o.w * dL_dsh_alpha;
+			const float dL_dG = opacity * dL_dalpha;
 			const float gdx = G * d.x;
 			const float gdy = G * d.y;
 			const float dG_ddelx = -gdx * con_o.x - gdy * con_o.y;
@@ -670,13 +684,19 @@ renderCUDA(
 			// Update gradients w.r.t. 2D mean position of the Gaussian
 			atomicAdd(&dL_dmean2D[global_id].x, dL_dG * dG_ddelx * ddelx_dx);
 			atomicAdd(&dL_dmean2D[global_id].y, dL_dG * dG_ddely * ddely_dy);
+			atomicAdd(&dL_dmean2D[global_id].x, dL_dG_sh * dG_ddelx * ddelx_dx);
+			atomicAdd(&dL_dmean2D[global_id].y, dL_dG_sh * dG_ddely * ddely_dy);
 
 			// Update gradients w.r.t. 2D covariance (2x2 matrix, symmetric)
 			atomicAdd(&dL_dconic2D[global_id].x, -0.5f * gdx * d.x * dL_dG);
 			atomicAdd(&dL_dconic2D[global_id].y, -0.5f * gdx * d.y * dL_dG);
 			atomicAdd(&dL_dconic2D[global_id].w, -0.5f * gdy * d.y * dL_dG);
+			atomicAdd(&dL_dconic2D[global_id].x, -0.5f * gdx * d.x * dL_dG_sh);
+			atomicAdd(&dL_dconic2D[global_id].y, -0.5f * gdx * d.y * dL_dG_sh);
+			atomicAdd(&dL_dconic2D[global_id].w, -0.5f * gdy * d.y * dL_dG_sh);
 
 			// Update gradients w.r.t. opacity of the Gaussian
+			atomicAdd(&(dL_dopacity[global_id]), G * dL_dsh_alpha);
 			atomicAdd(&(dL_dopacity[global_id]), G * dL_dalpha);
 		}
 	}
@@ -764,6 +784,7 @@ void BACKWARD::render(
 	const float* bg_color,
 	const float2* means2D,
 	const float4* conic_opacity,
+	const float* opacities,
 	const float* colors,
 	const float* input_ts,
 	const float* depths,
@@ -786,6 +807,7 @@ void BACKWARD::render(
 		bg_color,
 		means2D,
 		conic_opacity,
+		opacities,
 		colors,
 		input_ts,
 		depths,

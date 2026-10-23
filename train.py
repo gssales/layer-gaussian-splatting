@@ -107,7 +107,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         gaussians.update_learning_rate(iteration)
 
         # Every 1000 its we increase the levels of SH up to a maximum degree
-        if iteration > 7000 and iteration % 1000 == 0:
+        if iteration > opt.feature_rest_from_iter and iteration % 1000 == 0:
             gaussians.oneupSHdegree()
 
         # Pick a random Camera
@@ -222,42 +222,42 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                     # size_threshold = None
                     gaussians.densify_and_prune(opt.densify_grad_threshold, 0.005, scene.cameras_mean, scene.cameras_extent, size_threshold, radii)
                                 
-                opacity_reset_0 = False
-                if iteration % opt.opacity_reset_interval == 0 or (dataset.white_background and iteration == opt.densify_from_iter):
-                    opacity_reset_0 = True
-                    gaussians.reset_opacity()
+                # opacity_reset_0 = False
+                # if iteration % opt.opacity_reset_interval == 0 or (dataset.white_background and iteration == opt.densify_from_iter):
+                #     opacity_reset_0 = True
+                #     gaussians.reset_opacity()
             
-                if opt.opac_lr0_interval > 0 and (iteration-500) % opt.opac_lr0_interval == 0 and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
-                    gaussians.set_opacity_lr(opt.opacity_lr)
+                # if opt.opac_lr0_interval > 0 and (iteration-500) % opt.opac_lr0_interval == 0 and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
+                #     gaussians.set_opacity_lr(opt.opacity_lr)
 
-                if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
-                    if not opacity_reset_0:
-                        outside_msk = get_outside_msk()
-                        opacity_old = gaussians.get_opacity
-                        opac_mask = (opacity_old > 0.9).flatten()
-                        if outside_msk is not None:
-                            opac_mask = torch.logical_or(opac_mask, outside_msk)
-                        gaussians.reset_opacity(reset_value=0.9, exclusive_msk=opac_mask)
+                # if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
+                #     if not opacity_reset_0:
+                #         outside_msk = get_outside_msk()
+                #         opacity_old = gaussians.get_opacity
+                #         opac_mask = (opacity_old > 0.9).flatten()
+                #         if outside_msk is not None:
+                #             opac_mask = torch.logical_or(opac_mask, outside_msk)
+                #         gaussians.reset_opacity(reset_value=0.9, exclusive_msk=opac_mask)
 
-                        refl = gaussians.get_specular
-                        scale_mask = (refl < 0.02).flatten()
-                        if outside_msk is not None:
-                            scale_mask = torch.logical_or(scale_mask, outside_msk)
-                        gaussians.reset_scale(enlarge_scale=1.5, exclusive_msk=scale_mask)
+                #         refl = gaussians.get_specular
+                #         scale_mask = (refl < 0.02).flatten()
+                #         if outside_msk is not None:
+                #             scale_mask = torch.logical_or(scale_mask, outside_msk)
+                #         gaussians.reset_scale(enlarge_scale=1.5, exclusive_msk=scale_mask)
 
-                        gaussians.reset_specular()
-                        gaussians.reset_roughness()
+                #         gaussians.reset_specular()
+                #         gaussians.reset_roughness()
                         
-                        if opt.opac_lr0_interval > 0 and iteration != normal_prop_until_iter:
-                            gaussians.set_opacity_lr(0.0)
+                #         if opt.opac_lr0_interval > 0 and iteration != normal_prop_until_iter:
+                #             gaussians.set_opacity_lr(0.0)
                     
-            if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= color_sabotage_until_iter):
-                refl = gaussians.get_specular
-                color_mask = (refl > 0.1).flatten()                        
-                outside_msk = get_outside_msk()
-                if outside_msk is not None:
-                    color_mask = torch.logical_or(color_mask, outside_msk)
-                gaussians.dist_color(exclusive_msk=color_mask)
+            # if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= color_sabotage_until_iter):
+            #     refl = gaussians.get_specular
+            #     color_mask = (refl > 0.1).flatten()                        
+            #     outside_msk = get_outside_msk()
+            #     if outside_msk is not None:
+            #         color_mask = torch.logical_or(color_mask, outside_msk)
+            #     gaussians.dist_color(exclusive_msk=color_mask)
 
 
             # Optimizer step
@@ -349,38 +349,26 @@ def progress_report(iteration, scene : Scene, renderFunc, renderArgs):
         normal_map = (normal_map + 1.0) / 2.0
         os.makedirs(os.path.join(normal_path, f"view_{vind}"), exist_ok=True)
         torchvision.utils.save_image(normal_map, os.path.join(normal_path, f"view_{vind}", f"iter_{iteration}_normal_map.png"))
-        render_normal = render_pkg["render_normal"]
-        render_normal = (render_normal + 1.0) / 2.0
-        torchvision.utils.save_image(render_normal, os.path.join(normal_path, f"view_{vind}", f"iter_{iteration}_render_normal.png"))
-
+       
         surf_normal = render_pkg["surf_normal"]
         surf_normal = (surf_normal + 1.0) / 2.0
         os.makedirs(os.path.join(surf_normal_path, f"view_{vind}"), exist_ok=True)
         torchvision.utils.save_image(surf_normal, os.path.join(surf_normal_path, f"view_{vind}", f"iter_{iteration}_surf_normal.png"))
 
         alpha_map = render_pkg["alpha_map"]
+        image_alpha = render_pkg["image_alpha"]
         os.makedirs(os.path.join(alpha_path, f"view_{vind}"), exist_ok=True)
         torchvision.utils.save_image(alpha_map, os.path.join(alpha_path, f"view_{vind}", f"iter_{iteration}_alpha_map.png"))
+        torchvision.utils.save_image(image_alpha, os.path.join(alpha_path, f"view_{vind}", f"iter_{iteration}_image_alpha.png"))
 
-        depth = render_pkg["depth"]
-        depth_img = depth.permute(0, 2, 3, 1).sum(dim=0)
+        depth = render_pkg["depth_map"]
+        alpha_compose = 1 - render_pkg["alpha_map"][1]
+        depth_img = depth[0]*alpha_compose + depth[1]
+        depth_img = depth_img.permute(1, 2, 0)
         depth_img = plot_colormap(depth_img.cpu().numpy(), cmap='turbo', vmax=None)
         os.makedirs(os.path.join(depth_path, f"view_{vind}"), exist_ok=True)
-        torchvision.utils.save_image(depth_img, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_depth.png"))
-
-        depth_stats = render_pkg["depth_stats"]
-        mean_depth = depth_stats[..., 0]
-        mean_depth = plot_colormap(mean_depth.cpu().numpy(), cmap='turbo', vmax=None)
-        max_depth = depth_stats[..., 1]
-        max_depth = plot_colormap(max_depth.cpu().numpy(), cmap='turbo', vmax=None)
-        torchvision.utils.save_image(mean_depth, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_mean_depth.png"))
-        torchvision.utils.save_image(max_depth, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_max_depth.png"))
-
-        gaussian_density = render_pkg["gaussian_density"]
-        gaussian_density_img = gaussian_density.permute(1, 2, 0)
-        gaussian_density_img = plot_colormap(gaussian_density_img.cpu().numpy(), cmap='turbo', vmax=None)
-        os.makedirs(os.path.join(gaussian_density_path, f"view_{vind}"), exist_ok=True)
-        torchvision.utils.save_image(gaussian_density_img, os.path.join(gaussian_density_path, f"view_{vind}", f"iter_{iteration}_gaussian_density.png"))
+        torchvision.utils.save_image(depth/depth.max(), os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_depth.png"))
+        torchvision.utils.save_image(depth_img, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_depth_colormap.png"))
 
         env_scope_mask = render_pkg["env_scope_mask"]
         os.makedirs(os.path.join(env_scope_mask_path, f"view_{vind}"), exist_ok=True)

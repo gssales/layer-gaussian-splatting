@@ -28,6 +28,7 @@ namespace BACKWARD
 		const float* bg_color,
 		const float2* means2D,
 		const float4* conic_opacity,
+		const float* opacities,
 		const float* colors,
 		const float* input_ts,
 		const float* depths,

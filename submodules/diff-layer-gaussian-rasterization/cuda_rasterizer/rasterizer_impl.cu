@@ -148,7 +148,8 @@ CudaRasterizer::GeometryState CudaRasterizer::GeometryState::fromChunk(char*& ch
 	obtain(chunk, geom.means2D, P, 128);
 	obtain(chunk, geom.cov3D, P * 6, 128);
 	obtain(chunk, geom.conic_opacity, P, 128);
-	obtain(chunk, geom.rgb, P * 3, 128);
+	obtain(chunk, geom.opacity, P, 128);
+	obtain(chunk, geom.rgb, P * 4, 128);
 	obtain(chunk, geom.tiles_touched, P, 128);
 	cub::DeviceScan::InclusiveSum(nullptr, geom.scan_size, geom.tiles_touched, geom.tiles_touched, P);
 	obtain(chunk, geom.scanning_space, geom.scan_size, 128);
@@ -159,7 +160,7 @@ CudaRasterizer::GeometryState CudaRasterizer::GeometryState::fromChunk(char*& ch
 CudaRasterizer::ImageState CudaRasterizer::ImageState::fromChunk(char*& chunk, size_t N)
 {
 	ImageState img;
-	obtain(chunk, img.accum_alpha, N * K_LAYERS, 128);
+	obtain(chunk, img.accum_alpha, N * K_LAYERS * 2, 128);
 	obtain(chunk, img.n_contrib, N * K_LAYERS, 128);
 	obtain(chunk, img.ranges, N, 128);
 	return img;
@@ -231,10 +232,10 @@ int CudaRasterizer::Rasterizer::forward(
 	char* img_chunkptr = imageBuffer(img_chunk_size);
 	ImageState imgState = ImageState::fromChunk(img_chunkptr, width * height);
 
-	if (NUM_CHANNELS != 3 && colors_precomp == nullptr)
-	{
-		throw std::runtime_error("For non-RGB, provide precomputed Gaussian colors!");
-	}
+	// if (NUM_CHANNELS != 3 && colors_precomp == nullptr)
+	// {
+	// 	throw std::runtime_error("For non-RGB, provide precomputed Gaussian colors!");
+	// }
 
 	// Run preprocessing per-Gaussian (transformation, bounding, conversion of SHs to RGB)
 	CHECK_CUDA(FORWARD::preprocess(
@@ -260,6 +261,7 @@ int CudaRasterizer::Rasterizer::forward(
 		geomState.cov3D,
 		geomState.rgb,
 		geomState.conic_opacity,
+		geomState.opacity,
 		tile_grid,
 		geomState.tiles_touched,
 		prefiltered,
@@ -323,6 +325,7 @@ int CudaRasterizer::Rasterizer::forward(
 		feature_ptr,
 		input_ts,
 		geomState.conic_opacity,
+		geomState.opacity,
 		imgState.accum_alpha,
 		imgState.n_contrib,
 		background,
@@ -404,6 +407,7 @@ void CudaRasterizer::Rasterizer::backward(
 		background,
 		geomState.means2D,
 		geomState.conic_opacity,
+		geomState.opacity,
 		color_ptr,
 		input_ts,
 		geomState.depths,

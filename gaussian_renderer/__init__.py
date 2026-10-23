@@ -160,20 +160,21 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
     roughness_map = out_ts[:,6:7]
     env_scope_mask = out_ts[:,7:8]
 
+    image_alpha = rendered_image[:,3:4]
+    image_alpha_compose = 1 - image_alpha[1]
+    rendered_image = rendered_image[:,:3]
     if reflection_training:
         normalized_normal_map = (normal_map.permute(0,2,3,1) / torch.norm(normal_map.permute(0,2,3,1), dim=-1, keepdim=True).clamp(min=1e-6)).permute(0,3,1,2)
 
         r_map = torch.zeros_like(roughness_map)
         refl_color = get_refl_color(pc.get_envmap, viewpoint_camera, normalized_normal_map, r_map)
-        reflectance = get_brdf_reflectance(pc.get_brdf_lut, viewpoint_camera.get_camera_rays(), rendered_image, specular_map, roughness_map, normalized_normal_map.detach())
+        # reflectance = get_brdf_reflectance(pc.get_brdf_lut, viewpoint_camera.get_camera_rays(), rendered_image, specular_map, roughness_map, normalized_normal_map.detach())
 
-        final_image_layers = rendered_image * (1 - specular_map) + refl_color * specular_map * reflectance
-        final_image = final_image_layers.sum(dim=0)
+        final_image_layers = rendered_image * (1 - specular_map) + refl_color * specular_map #* reflectance
+        final_image = final_image_layers[0] * image_alpha_compose + final_image_layers[1]
     else:
         refl_color = torch.zeros_like(rendered_image)
-        final_image = rendered_image.sum(dim=0)
-
-    render_normal = normal_map.sum(dim=0, keepdim=True)
+        final_image = rendered_image[0] * image_alpha_compose + rendered_image[1]
 
     # assume the depth points form the 'surface' and generate psudo surface normal for regularizations.
     # render_alpha = alpha_map.sum(dim=0, keepdim=True)
@@ -189,22 +190,21 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
     out = {
         "render": final_image,
         "render_layers": rendered_image,
+        "image_alpha": image_alpha,
         "inv_depth": inv_depth,
+        "depth_map": depth_map,
+        "alpha_map" : alpha_map,
+        "normal_map" : normal_map,
         "specular_map" : specular_map,
         "roughness_map" : roughness_map,
+        "env_scope_mask" : env_scope_mask,
         "refl_color" : refl_color,
+        "surf_normal" : surf_normal,
         "viewspace_points": screenspace_points,
         "visibility_filter" : (radii > 0).nonzero(),
         "radii": radii,
-        "depth" : depth_map,
-        "render_depth" : render_depth,
         "depth_stats" : depth_stats.permute(1, 2, 0),
         "gaussian_density" : gaussian_density,
-        "normal_map" : normal_map,
-        "render_normal" : render_normal,
-        "surf_normal" : surf_normal,
-        "alpha_map" : alpha_map,
-        "env_scope_mask" : env_scope_mask,
         }
     
     return out

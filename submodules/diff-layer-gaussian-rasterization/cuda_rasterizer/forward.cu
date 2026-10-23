@@ -175,6 +175,7 @@ __global__ void preprocessCUDA(int P, int D, int M,
 	float* cov3Ds,
 	float* rgb,
 	float4* conic_opacity,
+	float* opacity,
 	const dim3 grid,
 	uint32_t* tiles_touched,
 	bool prefiltered,
@@ -243,7 +244,7 @@ __global__ void preprocessCUDA(int P, int D, int M,
 	float lambda2 = mid - sqrt(max(0.1f, mid * mid - det));
 	float my_radius = ceil(3.f * sqrt(max(lambda1, lambda2)));
 
-	float opacity = opacities[idx];
+	float sh_opacity = opacities[idx] * h_convolution_scaling;
 	// If colors have been precomputed, use them, otherwise convert
 	// spherical harmonics coefficients to RGB color.
 	if (colors_precomp == nullptr)
@@ -252,14 +253,15 @@ __global__ void preprocessCUDA(int P, int D, int M,
 		rgb[idx * C + 0] = result.x;
 		rgb[idx * C + 1] = result.y;
 		rgb[idx * C + 2] = result.z;
-		opacity = result.w;
+		rgb[idx * C + 3] = 1;
+		sh_opacity = result.w;
 	}
 
 	// Updated: Compute extent in screen space by identifying exact
 	// screen-space tile.overlap with Gaussian.
 	// No longer need radius
 	float2 point_image = { ndc2Pix(p_proj.x, W), ndc2Pix(p_proj.y, H) };
-	float4 con_o = { conic.x, conic.y, conic.z, opacity * h_convolution_scaling };
+	float4 con_o = { conic.x, conic.y, conic.z, sh_opacity * h_convolution_scaling };
 	// Only counts tiles touched when nullptr is passed as array argment.
 	uint32_t tiles_count = duplicateToTilesTouched(
 			point_image, con_o, grid,
@@ -276,6 +278,7 @@ __global__ void preprocessCUDA(int P, int D, int M,
 	points_xy_image[idx] = point_image;
 
 	conic_opacity[idx] = con_o;
+	opacity[idx] = opacities[idx] * h_convolution_scaling;
 	tiles_touched[idx] = tiles_count;
 }
 
@@ -292,6 +295,7 @@ renderCUDA(
 	const float* __restrict__ features,
 	const float* __restrict__ input_ts,
 	const float4* __restrict__ conic_opacity,
+	const float* __restrict__ opacities,
 	float* __restrict__ final_T,
 	uint32_t* __restrict__ n_contrib,
 	const float* __restrict__ bg_color,
@@ -324,20 +328,20 @@ renderCUDA(
 	__shared__ int collected_id[BLOCK_SIZE];
 	__shared__ float2 collected_xy[BLOCK_SIZE];
 	__shared__ float4 collected_conic_opacity[BLOCK_SIZE];
+	__shared__ float collected_opacity[BLOCK_SIZE];
 
 	// Initialize helper variables
 	float T = 1.0f;
+	float T_opacity = 1.0f; // tracking opacity without SH components
+
 	uint8_t layer = 0;
 	uint32_t contributor = 0;
 	uint32_t last_contributor = 0;
 	float C[CHANNELS] = { 0 };
 	float out_data[NUM_CHANNELS_INPUT_DATA] = { 0 };
-	float T_invdepth = 1.0f;
 	float expected_invdepth = 0.0f;
 
 	float depth_between = 0.0f;
-	float max_depth = 0.0f;
-	float avg_depth = 0.0f;
 	float last_depth = 0.0f;
 
 	// Initialize auxiliary buffers for this pixel. If this pixel is not valid, these will not be used.
@@ -345,6 +349,7 @@ renderCUDA(
 		for (int l = 0; l < K_LAYERS; l++)
 		{
 			final_T[l * H * W + pix_id] = 0.0f;
+			final_T[l * H * W + H * W + pix_id] = 0.0f;
 			n_contrib[l * H * W + pix_id] = -1;
 		}
 
@@ -364,6 +369,7 @@ renderCUDA(
 			collected_id[block.thread_rank()] = coll_id;
 			collected_xy[block.thread_rank()] = points_xy_image[coll_id];
 			collected_conic_opacity[block.thread_rank()] = conic_opacity[coll_id];
+			collected_opacity[block.thread_rank()] = opacities[coll_id];
 		}
 		block.sync();
 
@@ -379,6 +385,7 @@ renderCUDA(
 			float2 xy = collected_xy[j];
 			float2 d = { xy.x - pixf.x, xy.y - pixf.y };
 			float4 con_o = collected_conic_opacity[j];
+			float opacity = collected_opacity[j];
 			float power = -0.5f * (con_o.x * d.x * d.x + con_o.z * d.y * d.y) - con_o.y * d.x * d.y;
 			if (power > 0.0f)
 				continue;
@@ -387,34 +394,22 @@ renderCUDA(
 			// Obtain alpha by multiplying with Gaussian opacity
 			// and its exponential falloff from mean.
 			// Avoid numerical instabilities (see paper appendix). 
-			float alpha = min(0.99f, con_o.w * exp(power));
-			if (alpha < 1.0f / 255.0f)
+			float sh_alpha = min(0.99f, con_o.w * exp(power));
+			float alpha = min(0.99f, opacity * exp(power));
+			if (sh_alpha < 1.0f / 255.0f)
 				continue;
-			float test_T = T * (1 - alpha);
+			float test_T = T * (1 - sh_alpha);
 			if (test_T < 0.0001f)
 			{
 				done = true;
 				continue;
 			}
 
-			// Eq. (3) from 3D Gaussian splatting paper.
-			for (int ch = 0; ch < CHANNELS; ch++) // Assuming 3 channels for RGB
-				C[ch] += features[collected_id[j] * CHANNELS + ch] * alpha * T;
-
-			for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
-				out_data[ch] += input_ts[collected_id[j] * NUM_CHANNELS_INPUT_DATA + ch] * alpha * T;
-			out_data[DEPTH_OFFSET] += depths[collected_id[j]] * alpha * T;
-
-			if (layer < 1 && T_invdepth > 0.0001f)
-				expected_invdepth += (1 / depths[collected_id[j]]) * alpha * T_invdepth;
 
 			depth_between = (depths[collected_id[j]] - last_depth) / (depths[collected_id[j]]*depths[collected_id[j]]);
-			// if (depth_between > 1.0f)
-			// 	printf("depth_between: %f, last_depth: %f, current_depth: %f\n", depth_between, last_depth, depths[collected_id[j]]);
-
-			if (layer < K_LAYERS-1 && depth_between >= 0.0025f) {
+			if (layer < K_LAYERS-1 && depth_between >= 0.005f) {
 				if (T <= 0.5f && T > 0.1f) {
-					layer = 1;
+					layer++;
 					for (int ch = 0; ch < CHANNELS; ch++) {
 						out_color[layer * H * W * CHANNELS + ch * H * W + pix_id] = C[ch];
 						C[ch] = 0.0f;
@@ -424,21 +419,29 @@ renderCUDA(
 						out_ts[layer * H * W * NUM_CHANNELS_INPUT_DATA + ch * H * W + pix_id] = out_data[ch];
 						out_data[ch] = 0.0f;
 					}
-					out_ts[layer * H * W * NUM_CHANNELS_INPUT_DATA + ALPHA_OFFSET * H * W + pix_id] = 1.0f - T;
 
-					final_T[layer * H * W + pix_id] = T;
+					final_T[layer * H * W * 2 + 0 * H * W + pix_id] = T;
+					final_T[layer * H * W * 2 + 1 * H * W + pix_id] = T_opacity;
 					n_contrib[layer * H * W + pix_id] = contributor;
 
 					T = 1.0f;
+					test_T = 1.0f - sh_alpha;
+					T_opacity = 1.0f;
 				}
 			}
 
-			avg_depth += depth_between;
-			max_depth = max(max_depth, depth_between);
-			last_depth = depths[collected_id[j]];
+			// Eq. (3) from 3D Gaussian splatting paper.
+			for (int ch = 0; ch < CHANNELS; ch++) // Assuming 3 channels for RGB
+				C[ch] += features[collected_id[j] * CHANNELS + ch] * sh_alpha * T;
+
+			for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
+				out_data[ch] += input_ts[collected_id[j] * NUM_CHANNELS_INPUT_DATA + ch] * alpha * T_opacity;
+
+			if (layer == 0)
+				expected_invdepth += (1 / depths[collected_id[j]]) * alpha * T_opacity;
 
 			T = test_T;
-			T_invdepth = T_invdepth * (1 - alpha);
+			T_opacity = T_opacity * (1 - alpha);
 
 			// Keep track of last range entry to update this
 			// pixel.
@@ -450,21 +453,16 @@ renderCUDA(
 	// rendering data to the frame and auxiliary buffers.
 	if (inside)
 	{
-		avg_depth /= last_contributor;
-		depth_stats[pix_id] = avg_depth;
-		depth_stats[H * W + pix_id] = max_depth;
-		depth_stats[2 * H * W + pix_id] = last_contributor;
-
-		final_T[pix_id] = T;
+		final_T[0 * H * W + pix_id] = T;
+		final_T[1 * H * W + pix_id] = T_opacity;
 		n_contrib[pix_id] = last_contributor;
 		for (int ch = 0; ch < CHANNELS; ch++) // Assuming 3 channels for RGB
 			out_color[ch * H * W + pix_id] = C[ch];
 
 		for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
 			out_ts[ch * H * W + pix_id] = out_data[ch];
-		out_ts[ALPHA_OFFSET * H * W + pix_id] = 1.0f - T;
 
-		invdepth[pix_id] = expected_invdepth;// 1. / (expected_depth + T * 1e3);
+		invdepth[pix_id] = expected_invdepth;
 	}
 }
 
@@ -477,6 +475,7 @@ void FORWARD::render(
 	const float* colors,
 	const float* input_ts,
 	const float4* conic_opacity,
+	const float* opacities,
 	float* final_T,
 	uint32_t* n_contrib,
 	const float* bg_color,
@@ -494,6 +493,7 @@ void FORWARD::render(
 		colors,
 		input_ts,
 		conic_opacity,
+		opacities,
 		final_T,
 		n_contrib,
 		bg_color,
@@ -528,6 +528,7 @@ void FORWARD::preprocess(int P, int D, int M,
 	float* cov3Ds,
 	float* rgb,
 	float4* conic_opacity,
+	float* opacity,
 	const dim3 grid,
 	uint32_t* tiles_touched,
 	bool prefiltered,
@@ -557,6 +558,7 @@ void FORWARD::preprocess(int P, int D, int M,
 		cov3Ds,
 		rgb,
 		conic_opacity,
+		opacity,
 		grid,
 		tiles_touched,
 		prefiltered,
