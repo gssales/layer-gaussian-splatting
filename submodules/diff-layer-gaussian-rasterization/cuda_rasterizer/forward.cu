@@ -452,7 +452,7 @@ renderCUDA(
 	if (inside)
 	{
 		final_T[0 * H * W + pix_id] = T;
-		final_T[1 * H * W + pix_id] = T_opacity;
+		final_T[1 * H * W + pix_id] = T_sh;
 		n_contrib[pix_id] = last_contributor;
 		for (int ch = 0; ch < CHANNELS; ch++) // Assuming 3 channels for RGB
 			out_color[ch * H * W + pix_id] = C[ch];

@@ -469,7 +469,7 @@ renderCUDA(
 	const float* __restrict__ bg_color,
 	const float2* __restrict__ points_xy_image,
 	const float4* __restrict__ conic_opacity,
-	const float* __restrict__ sh_opacity,
+	const float* __restrict__ sh_opacities,
 	const float* __restrict__ colors,
 	const float* __restrict__ input_ts,
 	const float* __restrict__ depths,
@@ -572,7 +572,7 @@ renderCUDA(
 			collected_id[block.thread_rank()] = coll_id;
 			collected_xy[block.thread_rank()] = points_xy_image[coll_id];
 			collected_conic_opacity[block.thread_rank()] = conic_opacity[coll_id];
-			collected_sh_opacity[block.thread_rank()] = sh_opacity[coll_id];
+			collected_sh_opacity[block.thread_rank()] = sh_opacities[coll_id];
 			for (int i = 0; i < C; i++)
 				collected_colors[i * BLOCK_SIZE + block.thread_rank()] = colors[coll_id * C + i];
 
@@ -606,7 +606,7 @@ renderCUDA(
 			const float2 xy = collected_xy[j];
 			const float2 d = { xy.x - pixf.x, xy.y - pixf.y };
 			const float4 con_o = collected_conic_opacity[j];
-			const float sh_opacity = sh_opacity[collected_id[j]];
+			const float sh_opacity = collected_sh_opacity[j];
 			const float power = -0.5f * (con_o.x * d.x * d.x + con_o.z * d.y * d.y) - con_o.y * d.x * d.y;
 			if (power > 0.0f)
 				continue;
