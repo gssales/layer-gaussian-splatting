@@ -96,7 +96,7 @@ class OptimizationParams(ParamGroup):
         self.exposure_lr_delay_mult = 0.0
         self.percent_dense = 0.01
         self.lambda_dssim = 0.2
-        self.lambda_normal = 0.05
+        self.lambda_normal = 0.0 #0.05
         self.densification_interval = 100
         self.opacity_reset_interval = 3000
         self.densify_from_iter = 500
@@ -108,8 +108,8 @@ class OptimizationParams(ParamGroup):
         self.optimizer_type = "default"
 
         self.init_specular = 1e-2
-        self.refl_from_iter = 500
-        self.feature_rest_from_iter = 7_000
+        self.refl_from_iter = 999999 #500
+        self.feature_rest_from_iter = 0 #7_000
         self.opac_lr0_interval = 200
         self.densification_interval_when_prop = 500
         self.longer_prop_iter = 0
@@ -117,6 +117,8 @@ class OptimizationParams(ParamGroup):
         self.normal_prop_until_iter = 24_000
         self.color_sabotage_interval = 1000
         self.color_sabotage_until_iter = 24_000
+        self.no_color_prop = True
+        self.no_normal_prop = True
         
         self.env_scope_center = [0.,0.,0.]
         self.env_scope_radius = 0.0

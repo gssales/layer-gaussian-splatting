@@ -38,7 +38,10 @@ def get_refl_color(envmap: torch.Tensor, cam: Camera, normal_map, roughness_map)
     rays_d = reflection(rays_d, normal_map)
     return torch.sigmoid(envmap(rays_d, roughness_map.squeeze(-1).contiguous()))
 
-def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, scaling_modifier = 1.0, separate_sh = False, override_color = None, use_trained_exp=False, reflection_training=False, scene=None, scope_mask=None):
+def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
+           scaling_modifier = 1.0, separate_sh = False, override_color = None, 
+           use_trained_exp=False, reflection_training=False, use_brdf=False, 
+           normal_regularization=False, scope_mask=None):
     """
     Render the scene. 
     
@@ -160,28 +163,36 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
     roughness_map = out_ts[:,6:7]
     env_scope_mask = out_ts[:,7:8]
 
+    alpha_compose = 1 - alpha_map[1]
     if reflection_training:
         normalized_normal_map = (normal_map.permute(0,2,3,1) / torch.norm(normal_map.permute(0,2,3,1), dim=-1, keepdim=True).clamp(min=1e-6)).permute(0,3,1,2)
 
         r_map = torch.zeros_like(roughness_map)
         refl_color = get_refl_color(pc.get_envmap, viewpoint_camera, normalized_normal_map, r_map)
-        reflectance = get_brdf_reflectance(pc.get_brdf_lut, viewpoint_camera.get_camera_rays(), rendered_image, specular_map, roughness_map, normalized_normal_map.detach())
+
+        if use_brdf:
+            reflectance = get_brdf_reflectance(pc.get_brdf_lut, viewpoint_camera.get_camera_rays(), rendered_image, specular_map, roughness_map, normalized_normal_map.detach())
+        else:
+            reflectance = torch.ones_like(specular_map)
 
         final_image_layers = rendered_image * (1 - specular_map) + refl_color * specular_map * reflectance
-        final_image = final_image_layers.sum(dim=0)
+        final_image = final_image_layers[0] * alpha_compose + final_image_layers[1]
     else:
         refl_color = torch.zeros_like(rendered_image)
-        final_image = rendered_image.sum(dim=0)
+        final_image = rendered_image[0] * alpha_compose + rendered_image[1]
 
-    render_normal = normal_map.sum(dim=0, keepdim=True)
+    render_normal = normal_map[0] * alpha_compose + normal_map[1]
 
     # assume the depth points form the 'surface' and generate psudo surface normal for regularizations.
     # render_alpha = alpha_map.sum(dim=0, keepdim=True)
     # render_depth = depth_map.sum(dim=0, keepdim=True)
-    render_depth = depth_map / alpha_map.clamp(min=1e-3, max=1.0)
-    render_depth = torch.nan_to_num(render_depth, 0, 0)
-    surf_normal = depth_to_normal(viewpoint_camera, render_depth)
-    surf_normal = surf_normal * (alpha_map).detach()
+    if normal_regularization:
+        render_depth = depth_map / alpha_map.clamp(min=1e-3, max=1.0)
+        render_depth = torch.nan_to_num(render_depth, 0, 0)
+        surf_normal = depth_to_normal(viewpoint_camera, render_depth)
+        surf_normal = surf_normal * (alpha_map).detach()
+    else:
+        surf_normal = torch.zeros_like(normal_map)
 
     # Those Gaussians that were frustum culled or had a radius of 0 were not visible.
     # They will be excluded from value updates used in the splitting criteria.
@@ -197,7 +208,6 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
         "visibility_filter" : (radii > 0).nonzero(),
         "radii": radii,
         "depth" : depth_map,
-        "render_depth" : render_depth,
         "depth_stats" : depth_stats.permute(1, 2, 0),
         "gaussian_density" : gaussian_density,
         "normal_map" : normal_map,

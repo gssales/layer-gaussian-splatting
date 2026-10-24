@@ -107,7 +107,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         gaussians.update_learning_rate(iteration)
 
         # Every 1000 its we increase the levels of SH up to a maximum degree
-        if iteration > 7000 and iteration % 1000 == 0:
+        if iteration > opt.feature_rest_from_iter and iteration % 1000 == 0:
             gaussians.oneupSHdegree()
 
         # Pick a random Camera
@@ -124,7 +124,13 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
         bg = torch.rand((3), device="cuda") if opt.random_background else background
 
-        render_pkg = render(viewpoint_cam, gaussians, pipe, bg, use_trained_exp=dataset.train_test_exp, separate_sh=SPARSE_ADAM_AVAILABLE, reflection_training=iteration > opt.refl_from_iter, scene=scene, scope_mask=get_outside_msk())
+        render_pkg = render(viewpoint_cam, gaussians, pipe, bg, 
+                            use_trained_exp=dataset.train_test_exp, 
+                            separate_sh=SPARSE_ADAM_AVAILABLE, 
+                            reflection_training=iteration > opt.refl_from_iter, 
+                            use_brdf=False, 
+                            normal_regularization=opt.lambda_normal > 0,
+                            scope_mask=get_outside_msk())
         image, viewspace_point_tensor, visibility_filter, radii = render_pkg["render"], render_pkg["viewspace_points"], render_pkg["visibility_filter"], render_pkg["radii"]
 
         if viewpoint_cam.alpha_mask is not None:
@@ -198,13 +204,14 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                 progress_bar.close()
 
             # Log and save
-            training_report(tb_writer, iteration, Ll1, loss, l1_loss, iter_start.elapsed_time(iter_end), testing_iterations, scene, render, (pipe, background, 1., SPARSE_ADAM_AVAILABLE, None, dataset.train_test_exp), dataset.train_test_exp, render_pkg, vind)
+            render_params = (pipe, background, 1., SPARSE_ADAM_AVAILABLE, None, dataset.train_test_exp, iteration > opt.refl_from_iter, False, opt.lambda_normal > 0, get_outside_msk())
+            training_report(tb_writer, iteration, Ll1, loss, l1_loss, iter_start.elapsed_time(iter_end), testing_iterations, scene, render, render_params, dataset.train_test_exp, render_pkg, vind)
             if (iteration in saving_iterations):
                 print("\n[ITER {}] Saving Gaussians".format(iteration))
                 scene.save(iteration)
 
             if iteration in [50, 100, 500] or iteration % 1000 == 0:
-                progress_report(iteration, scene, render, (pipe, background, 1., SPARSE_ADAM_AVAILABLE, None, dataset.train_test_exp, iteration > opt.refl_from_iter, scene, get_outside_msk()))
+                progress_report(iteration, scene, render, render_params)
 
             # Densification
             if iteration < densify_until_iteration:
@@ -212,7 +219,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                 gaussians.max_radii2D[visibility_filter] = torch.max(gaussians.max_radii2D[visibility_filter], radii[visibility_filter])
                 gaussians.add_densification_stats(viewspace_point_tensor, visibility_filter)
 
-                if (opt.refl_from_iter < iteration <= normal_prop_until_iter):
+                if not opt.no_normal_prop and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
                     densification_interval = opt.densification_interval_when_prop
                 else:
                     densification_interval = opt.densification_interval
@@ -221,43 +228,45 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                     size_threshold = 20 if iteration > opt.opacity_reset_interval else None
                     # size_threshold = None
                     gaussians.densify_and_prune(opt.densify_grad_threshold, 0.005, scene.cameras_mean, scene.cameras_extent, size_threshold, radii)
-                                
-                opacity_reset_0 = False
-                if iteration % opt.opacity_reset_interval == 0 or (dataset.white_background and iteration == opt.densify_from_iter):
-                    opacity_reset_0 = True
-                    gaussians.reset_opacity()
-            
-                if opt.opac_lr0_interval > 0 and (iteration-500) % opt.opac_lr0_interval == 0 and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
-                    gaussians.set_opacity_lr(opt.opacity_lr)
 
-                if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
-                    if not opacity_reset_0:
-                        outside_msk = get_outside_msk()
-                        opacity_old = gaussians.get_opacity
-                        opac_mask = (opacity_old > 0.9).flatten()
-                        if outside_msk is not None:
-                            opac_mask = torch.logical_or(opac_mask, outside_msk)
-                        gaussians.reset_opacity(reset_value=0.9, exclusive_msk=opac_mask)
+                if not opt.no_normal_prop:
+                    opacity_reset_0 = False
+                    if iteration % opt.opacity_reset_interval == 0 or (dataset.white_background and iteration == opt.densify_from_iter):
+                        opacity_reset_0 = True
+                        gaussians.reset_opacity()
+                
+                    if opt.opac_lr0_interval > 0 and (iteration-500) % opt.opac_lr0_interval == 0 and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
+                        gaussians.set_opacity_lr(opt.opacity_lr)
 
-                        refl = gaussians.get_specular
-                        scale_mask = (refl < 0.02).flatten()
-                        if outside_msk is not None:
-                            scale_mask = torch.logical_or(scale_mask, outside_msk)
-                        gaussians.reset_scale(enlarge_scale=1.5, exclusive_msk=scale_mask)
+                    if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
+                        if not opacity_reset_0:
+                            outside_msk = get_outside_msk()
+                            opacity_old = gaussians.get_opacity
+                            opac_mask = (opacity_old > 0.9).flatten()
+                            if outside_msk is not None:
+                                opac_mask = torch.logical_or(opac_mask, outside_msk)
+                            gaussians.reset_opacity(reset_value=0.9, exclusive_msk=opac_mask)
 
-                        gaussians.reset_specular()
-                        gaussians.reset_roughness()
-                        
-                        if opt.opac_lr0_interval > 0 and iteration != normal_prop_until_iter:
-                            gaussians.set_opacity_lr(0.0)
-                    
-            if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= color_sabotage_until_iter):
-                refl = gaussians.get_specular
-                color_mask = (refl > 0.1).flatten()                        
-                outside_msk = get_outside_msk()
-                if outside_msk is not None:
-                    color_mask = torch.logical_or(color_mask, outside_msk)
-                gaussians.dist_color(exclusive_msk=color_mask)
+                            refl = gaussians.get_specular
+                            scale_mask = (refl < 0.02).flatten()
+                            if outside_msk is not None:
+                                scale_mask = torch.logical_or(scale_mask, outside_msk)
+                            gaussians.reset_scale(enlarge_scale=1.5, exclusive_msk=scale_mask)
+
+                            gaussians.reset_specular()
+                            gaussians.reset_roughness()
+                            
+                            if opt.opac_lr0_interval > 0 and iteration != normal_prop_until_iter:
+                                gaussians.set_opacity_lr(0.0)
+
+            if not opt.no_color_prop:
+                if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= color_sabotage_until_iter):
+                    refl = gaussians.get_specular
+                    color_mask = (refl > 0.1).flatten()                        
+                    outside_msk = get_outside_msk()
+                    if outside_msk is not None:
+                        color_mask = torch.logical_or(color_mask, outside_msk)
+                    gaussians.dist_color(exclusive_msk=color_mask)
 
 
             # Optimizer step

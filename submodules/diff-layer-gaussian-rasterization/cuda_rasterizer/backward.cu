@@ -536,7 +536,6 @@ renderCUDA(
 	float last_color[K_LAYERS * C] = { 0 };
 	float last_invdepth = 0;
 	float last_input_item[K_LAYERS * NUM_CHANNELS_INPUT_DATA] = { 0 };
-	float last_depth = 0;
 
 	// Gradient of pixel coordinate w.r.t. normalized 
 	// screen-space viewport corrdinates (-1 to 1)
@@ -567,7 +566,6 @@ renderCUDA(
 		}
 		block.sync();
 
-		last_depth = collected_depths[0];
 		// Iterate over Gaussians
 		for (int j = 0; !done && j < min(BLOCK_SIZE, toDo); j++)
 		{
@@ -621,7 +619,7 @@ renderCUDA(
 			}
 			// Propagate gradients from inverse depth to alphaas and
 			// per Gaussian inverse depths
-			if (dL_dinvdepths)
+			if (next_layer_contributor < 0 || layer == 1)
 			{
 			const float invd = 1.f / collected_depths[j];
 			accum_invdepth_rec = last_alpha * last_invdepth + (1.f - last_alpha) * accum_invdepth_rec;

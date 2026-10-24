@@ -327,7 +327,6 @@ renderCUDA(
 	uint32_t last_contributor = 0;
 	float C[CHANNELS] = { 0 };
 	float out_data[NUM_CHANNELS_INPUT_DATA] = { 0 };
-	float T_invdepth = 1.0f;
 	float expected_invdepth = 0.0f;
 
 	float depth_between = 0.0f;
@@ -392,24 +391,10 @@ renderCUDA(
 				continue;
 			}
 
-			// Eq. (3) from 3D Gaussian splatting paper.
-			for (int ch = 0; ch < CHANNELS; ch++) // Assuming 3 channels for RGB
-				C[ch] += features[collected_id[j] * CHANNELS + ch] * alpha * T;
-
-			for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
-				out_data[ch] += input_ts[collected_id[j] * NUM_CHANNELS_INPUT_DATA + ch] * alpha * T;
-			out_data[DEPTH_OFFSET] += depths[collected_id[j]] * alpha * T;
-
-			if (layer < 1 && T_invdepth > 0.0001f)
-				expected_invdepth += (1 / depths[collected_id[j]]) * alpha * T_invdepth;
-
 			depth_between = (depths[collected_id[j]] - last_depth) / (depths[collected_id[j]]*depths[collected_id[j]]);
-			// if (depth_between > 1.0f)
-			// 	printf("depth_between: %f, last_depth: %f, current_depth: %f\n", depth_between, last_depth, depths[collected_id[j]]);
-
-			if (layer < K_LAYERS-1 && depth_between >= 0.0025f) {
-				if (T <= 0.5f && T > 0.1f) {
-					layer = 1;
+			if (layer < K_LAYERS-1 && depth_between >= 0.005f) {
+				if (T >= 0.75f && T < 0.9f) {
+					layer++;
 					for (int ch = 0; ch < CHANNELS; ch++) {
 						out_color[layer * H * W * CHANNELS + ch * H * W + pix_id] = C[ch];
 						C[ch] = 0.0f;
@@ -419,21 +404,30 @@ renderCUDA(
 						out_ts[layer * H * W * NUM_CHANNELS_INPUT_DATA + ch * H * W + pix_id] = out_data[ch];
 						out_data[ch] = 0.0f;
 					}
-					out_ts[layer * H * W * NUM_CHANNELS_INPUT_DATA + ALPHA_OFFSET * H * W + pix_id] = 1.0f - T;
 
 					final_T[layer * H * W + pix_id] = T;
-					n_contrib[layer * H * W + pix_id] = contributor;
+					n_contrib[layer * H * W + pix_id] = contributor-1;
 
 					T = 1.0f;
+					test_T = 1 - alpha;
 				}
 			}
+
+			// Eq. (3) from 3D Gaussian splatting paper.
+			for (int ch = 0; ch < CHANNELS; ch++) // Assuming 3 channels for RGB
+				C[ch] += features[collected_id[j] * CHANNELS + ch] * alpha * T;
+
+			for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
+				out_data[ch] += input_ts[collected_id[j] * NUM_CHANNELS_INPUT_DATA + ch] * alpha * T;
+
+			if (layer == 0)
+				expected_invdepth += (1 / depths[collected_id[j]]) * alpha * T;
 
 			avg_depth += depth_between;
 			max_depth = max(max_depth, depth_between);
 			last_depth = depths[collected_id[j]];
 
 			T = test_T;
-			T_invdepth = T_invdepth * (1 - alpha);
 
 			// Keep track of last range entry to update this
 			// pixel.
