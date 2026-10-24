@@ -148,7 +148,7 @@ CudaRasterizer::GeometryState CudaRasterizer::GeometryState::fromChunk(char*& ch
 	obtain(chunk, geom.means2D, P, 128);
 	obtain(chunk, geom.cov3D, P * 6, 128);
 	obtain(chunk, geom.conic_opacity, P, 128);
-	obtain(chunk, geom.opacity, P, 128);
+	obtain(chunk, geom.sh_opacity, P, 128);
 	obtain(chunk, geom.rgb, P * 4, 128);
 	obtain(chunk, geom.tiles_touched, P, 128);
 	cub::DeviceScan::InclusiveSum(nullptr, geom.scan_size, geom.tiles_touched, geom.tiles_touched, P);
@@ -261,7 +261,7 @@ int CudaRasterizer::Rasterizer::forward(
 		geomState.cov3D,
 		geomState.rgb,
 		geomState.conic_opacity,
-		geomState.opacity,
+		geomState.sh_opacity,
 		tile_grid,
 		geomState.tiles_touched,
 		prefiltered,
@@ -325,7 +325,7 @@ int CudaRasterizer::Rasterizer::forward(
 		feature_ptr,
 		input_ts,
 		geomState.conic_opacity,
-		geomState.opacity,
+		geomState.sh_opacity,
 		imgState.accum_alpha,
 		imgState.n_contrib,
 		background,
@@ -368,6 +368,7 @@ void CudaRasterizer::Rasterizer::backward(
 	float* dL_dmean2D,
 	float* dL_dconic,
 	float* dL_dopacity,
+	float* dL_dsh_opacity,
 	float* dL_dcolor,
 	float* dL_dinvdepth,
 	float* dL_dmean3D,
@@ -407,7 +408,7 @@ void CudaRasterizer::Rasterizer::backward(
 		background,
 		geomState.means2D,
 		geomState.conic_opacity,
-		geomState.opacity,
+		geomState.sh_opacity,
 		color_ptr,
 		input_ts,
 		geomState.depths,
@@ -419,6 +420,7 @@ void CudaRasterizer::Rasterizer::backward(
 		(float3*)dL_dmean2D,
 		(float4*)dL_dconic,
 		dL_dopacity,
+		dL_dsh_opacity,
 		dL_dcolor,
 		dL_dinvdepth,
 		dL_dinput_ts), debug);
@@ -446,6 +448,7 @@ void CudaRasterizer::Rasterizer::backward(
 		dL_dconic,
 		dL_dinvdepth,
 		dL_dopacity,
+		dL_dsh_opacity,
 		(glm::vec3*)dL_dmean3D,
 		dL_dcolor,
 		dL_dcov3D,

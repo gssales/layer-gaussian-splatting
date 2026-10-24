@@ -84,6 +84,7 @@ namespace CudaRasterizer
 			float* dL_dmean2D,
 			float* dL_dconic,
 			float* dL_dopacity,
+			float* dL_dsh_opacity,
 			float* dL_dcolor,
 			float* dL_dinvdepth,
 			float* dL_dmean3D,
