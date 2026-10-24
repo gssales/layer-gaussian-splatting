@@ -326,11 +326,11 @@ renderCUDA(
 	__shared__ int collected_id[BLOCK_SIZE];
 	__shared__ float2 collected_xy[BLOCK_SIZE];
 	__shared__ float4 collected_conic_opacity[BLOCK_SIZE];
-	__shared__ float collected_sh_opacity[BLOCK_SIZE];
+	// __shared__ float collected_sh_opacity[BLOCK_SIZE];
 
 	// Initialize helper variables
 	float T = 1.0f;
-	float T_sh = 1.0f; // tracking opacity with SH components
+	// float T_sh = 1.0f; // tracking opacity with SH components
 
 	uint8_t layer = 0;
 	uint32_t contributor = 0;
@@ -367,7 +367,7 @@ renderCUDA(
 			collected_id[block.thread_rank()] = coll_id;
 			collected_xy[block.thread_rank()] = points_xy_image[coll_id];
 			collected_conic_opacity[block.thread_rank()] = conic_opacity[coll_id];
-			collected_sh_opacity[block.thread_rank()] = sh_opacity[coll_id];
+			// collected_sh_opacity[block.thread_rank()] = sh_opacity[coll_id];
 		}
 		block.sync();
 
@@ -383,7 +383,7 @@ renderCUDA(
 			float2 xy = collected_xy[j];
 			float2 d = { xy.x - pixf.x, xy.y - pixf.y };
 			float4 con_o = collected_conic_opacity[j];
-			float sh_opacity = collected_sh_opacity[j];
+			// float sh_opacity = collected_sh_opacity[j];
 			float power = -0.5f * (con_o.x * d.x * d.x + con_o.z * d.y * d.y) - con_o.y * d.x * d.y;
 			if (power > 0.0f)
 				continue;
@@ -393,7 +393,7 @@ renderCUDA(
 			// and its exponential falloff from mean.
 			// Avoid numerical instabilities (see paper appendix). 
 			float alpha = min(0.99f, con_o.w * exp(power));
-			float sh_alpha = min(0.99f, sh_opacity * exp(power));
+			// float sh_alpha = min(0.99f, sh_opacity * exp(power));
 			if (alpha < 1.0f / 255.0f)
 				continue;
 			float test_T = T * (1 - alpha);
@@ -419,18 +419,19 @@ renderCUDA(
 					}
 
 					final_T[layer * H * W * 2 + 0 * H * W + pix_id] = T;
-					final_T[layer * H * W * 2 + 1 * H * W + pix_id] = T_sh;
+					// final_T[layer * H * W * 2 + 1 * H * W + pix_id] = T_sh;
 					n_contrib[layer * H * W + pix_id] = contributor - 1;
 
 					T = 1.0f;
 					test_T = 1.0f - alpha;
-					T_sh = 1.0f;
+					// T_sh = 1.0f;
 				}
 			}
 
 			// Eq. (3) from 3D Gaussian splatting paper.
 			for (int ch = 0; ch < CHANNELS; ch++) // Assuming 3 channels for RGB
-				C[ch] += features[collected_id[j] * CHANNELS + ch] * sh_alpha * T_sh;
+				C[ch] += features[collected_id[j] * CHANNELS + ch] * alpha * T;
+				// C[ch] += features[collected_id[j] * CHANNELS + ch] * sh_alpha * T_sh;
 
 			for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
 				out_data[ch] += input_ts[collected_id[j] * NUM_CHANNELS_INPUT_DATA + ch] * alpha * T;
@@ -439,7 +440,7 @@ renderCUDA(
 				expected_invdepth += (1 / depths[collected_id[j]]) * alpha * T;
 
 			T = test_T;
-			T_sh = T_sh * (1 - sh_alpha);
+			// T_sh = T_sh * (1 - sh_alpha);
 
 			// Keep track of last range entry to update this
 			// pixel.
@@ -452,7 +453,7 @@ renderCUDA(
 	if (inside)
 	{
 		final_T[0 * H * W + pix_id] = T;
-		final_T[1 * H * W + pix_id] = T_sh;
+		// final_T[1 * H * W + pix_id] = T_sh;
 		n_contrib[pix_id] = last_contributor;
 		for (int ch = 0; ch < CHANNELS; ch++) // Assuming 3 channels for RGB
 			out_color[ch * H * W + pix_id] = C[ch];
