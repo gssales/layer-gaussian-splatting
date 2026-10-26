@@ -11,7 +11,7 @@
 
 import torch
 import math
-# from diff_gaussian_rasterization import GaussianRasterizationSettings, GaussianRasterizer
+from diff_gaussian_rasterization import GaussianRasterizationSettings as GSRasterSettings, GaussianRasterizer as GSRasterizer
 from diff_layer_gaussian_rasterization import GaussianRasterizationSettings, GaussianRasterizer
 from scene.brdf import get_brdf_reflectance
 from scene.cameras import Camera
@@ -117,7 +117,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
     else:
         _scope_mask = torch.ones_like(pc.get_opacity, device="cuda") == 1.0
 
-    depth = torch.zeros_like(opacity) # placeholder for depth, which will be filled in by the rasterizer.
+    depth = pc.get_depths(viewpoint_camera)
     alpha = torch.ones_like(opacity)
     normal = pc.get_min_axis(viewpoint_camera.camera_center)
     specular = pc.get_specular
@@ -126,7 +126,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
 
     # Rasterize visible Gaussians to image, obtain their radii (on screen). 
     if separate_sh:
-        rendered_image, radii, inv_depth = rasterizer(
+        rendered_image, radii, _ = rasterizer(
             means3D = means3D,
             means2D = means2D,
             dc = dc,
@@ -137,7 +137,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
             rotations = rotations,
             cov3D_precomp = cov3D_precomp)
     else:
-        rendered_image, radii, inv_depth, depth_stats, out_ts = rasterizer(
+        rendered_image, radii, _, depth_stats, out_ts = rasterizer(
             means3D = means3D,
             means2D = means2D,
             shs = shs,
@@ -147,6 +147,10 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
             scales = scales,
             rotations = rotations,
             cov3D_precomp = cov3D_precomp)
+
+    inv_depth = None
+    if viewpoint_camera.depth_reliable:
+        inv_depth = render_invdepth(viewpoint_camera, pc, pipe, bg_color)
         
     # Apply exposure to rendered image (training only)
     if use_trained_exp:
@@ -181,18 +185,12 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
         refl_color = torch.zeros_like(rendered_image)
         final_image = rendered_image[0] * alpha_compose + rendered_image[1]
 
-    render_normal = normal_map[0] * alpha_compose + normal_map[1]
-
-    # assume the depth points form the 'surface' and generate psudo surface normal for regularizations.
-    # render_alpha = alpha_map.sum(dim=0, keepdim=True)
-    # render_depth = depth_map.sum(dim=0, keepdim=True)
+    surf_normal = torch.zeros_like(normal_map)
     if normal_regularization:
         render_depth = depth_map / alpha_map.clamp(min=1e-3, max=1.0)
         render_depth = torch.nan_to_num(render_depth, 0, 0)
         surf_normal = depth_to_normal(viewpoint_camera, render_depth)
         surf_normal = surf_normal * (alpha_map).detach()
-    else:
-        surf_normal = torch.zeros_like(normal_map)
 
     # Those Gaussians that were frustum culled or had a radius of 0 were not visible.
     # They will be excluded from value updates used in the splitting criteria.
@@ -211,10 +209,54 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
         "depth_stats" : depth_stats.permute(1, 2, 0),
         "gaussian_density" : gaussian_density,
         "normal_map" : normal_map,
-        "render_normal" : render_normal,
         "surf_normal" : surf_normal,
         "alpha_map" : alpha_map,
         "env_scope_mask" : env_scope_mask,
         }
     
     return out
+
+def render_invdepth(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor):
+    
+    screenspace_points = torch.zeros_like(pc.get_xyz, dtype=pc.get_xyz.dtype, requires_grad=True, device="cuda") + 0
+
+    # Set up rasterization configuration
+    tanfovx = math.tan(viewpoint_camera.FoVx * 0.5)
+    tanfovy = math.tan(viewpoint_camera.FoVy * 0.5)
+
+    raster_settings = GSRasterSettings(
+        image_height=int(viewpoint_camera.image_height),
+        image_width=int(viewpoint_camera.image_width),
+        tanfovx=tanfovx,
+        tanfovy=tanfovy,
+        bg=bg_color,
+        scale_modifier=1.0,
+        viewmatrix=viewpoint_camera.world_view_transform,
+        projmatrix=viewpoint_camera.full_proj_transform,
+        sh_degree=pc.active_sh_degree,
+        campos=viewpoint_camera.camera_center,
+        prefiltered=False,
+        debug=pipe.debug,
+        antialiasing=pipe.antialiasing
+    )
+    
+    rasterizer = GSRasterizer(raster_settings=raster_settings)
+
+    means3D = pc.get_xyz
+    means2D = screenspace_points
+    shs = pc.get_features
+    opacity = pc.get_opacity
+    scales = pc.get_scaling
+    rotations = pc.get_rotation
+    
+    _, _, inv_depth = rasterizer(
+        means3D = means3D,
+        means2D = means2D,
+        shs = shs,
+        colors_precomp = None,
+        opacities = torch.ones_like(opacity),
+        scales = scales,
+        rotations = rotations,
+        cov3D_precomp = None)
+
+    return inv_depth

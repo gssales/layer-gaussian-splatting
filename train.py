@@ -358,9 +358,6 @@ def progress_report(iteration, scene : Scene, renderFunc, renderArgs):
         normal_map = (normal_map + 1.0) / 2.0
         os.makedirs(os.path.join(normal_path, f"view_{vind}"), exist_ok=True)
         torchvision.utils.save_image(normal_map, os.path.join(normal_path, f"view_{vind}", f"iter_{iteration}_normal_map.png"))
-        render_normal = render_pkg["render_normal"]
-        render_normal = (render_normal + 1.0) / 2.0
-        torchvision.utils.save_image(render_normal, os.path.join(normal_path, f"view_{vind}", f"iter_{iteration}_render_normal.png"))
 
         surf_normal = render_pkg["surf_normal"]
         surf_normal = (surf_normal + 1.0) / 2.0
@@ -371,11 +368,17 @@ def progress_report(iteration, scene : Scene, renderFunc, renderArgs):
         os.makedirs(os.path.join(alpha_path, f"view_{vind}"), exist_ok=True)
         torchvision.utils.save_image(alpha_map, os.path.join(alpha_path, f"view_{vind}", f"iter_{iteration}_alpha_map.png"))
 
+        alpha_compose = 1 - alpha_map[1]
         depth = render_pkg["depth"]
-        depth_img = depth.permute(0, 2, 3, 1).sum(dim=0)
+        depth_img = depth[0] * alpha_compose + depth[1]
+        depth_img = depth_img.permute(1, 2, 0)
         depth_img = plot_colormap(depth_img.cpu().numpy(), cmap='turbo', vmax=None)
         os.makedirs(os.path.join(depth_path, f"view_{vind}"), exist_ok=True)
-        torchvision.utils.save_image(depth_img, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_depth.png"))
+        torchvision.utils.save_image(depth/depth.max(), os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_depth.png"))
+        torchvision.utils.save_image(depth_img, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_depth_colormap.png"))
+
+        inv_depth = render_pkg["inv_depth"]#.permute(1, 2, 0)
+        torchvision.utils.save_image(inv_depth, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_inv_depth.png"))
 
         depth_stats = render_pkg["depth_stats"]
         mean_depth = depth_stats[..., 0]

@@ -265,7 +265,6 @@ __global__ void preprocessCUDA(int P, int D, int M,
 
 	// Store some useful helper data for the next steps.
 	depths[idx] = p_view.z;
-	input_ts[idx * NUM_CHANNELS_INPUT_DATA + DEPTH_OFFSET] = p_view.z;
 
 	radii[idx] = my_radius;
 	points_xy_image[idx] = point_image;
@@ -393,7 +392,7 @@ renderCUDA(
 
 			depth_between = (depths[collected_id[j]] - last_depth) / (depths[collected_id[j]]*depths[collected_id[j]]);
 			if (layer < K_LAYERS-1 && depth_between >= 0.005f) {
-				if (T >= 0.75f && T < 0.9f) {
+				if (T >= 0.25f && T < 0.75f) {
 					layer++;
 					for (int ch = 0; ch < CHANNELS; ch++) {
 						out_color[layer * H * W * CHANNELS + ch * H * W + pix_id] = C[ch];
@@ -406,7 +405,7 @@ renderCUDA(
 					}
 
 					final_T[layer * H * W + pix_id] = T;
-					n_contrib[layer * H * W + pix_id] = contributor-1;
+					n_contrib[layer * H * W + pix_id] = contributor;
 
 					T = 1.0f;
 					test_T = 1 - alpha;

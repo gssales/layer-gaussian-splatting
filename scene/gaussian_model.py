@@ -192,6 +192,22 @@ class GaussianModel:
         ndir[neg_msk] = -ndir[neg_msk] # make sure normal orient to camera
         return ndir
 
+    def get_depths(self, cam_o):
+        # Calculate Gaussian projected depth
+        xyz = self.get_xyz  # [N, 3]
+
+        p_hom = torch.cat(
+            [xyz, torch.ones_like(xyz[..., :1])],
+            dim=-1
+        )  # [N, 4]
+
+        world_view = cam_o.world_view_transform.transpose(0, 1)
+
+        p_view = (world_view @ p_hom.T).T  # [N, 4]
+
+        depth = p_view[:, 2:3]  # [N, 1]
+        return depth
+
     def oneupSHdegree(self):
         if self.active_sh_degree < self.max_sh_degree:
             self.active_sh_degree += 1
