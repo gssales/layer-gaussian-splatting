@@ -210,7 +210,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                 print("\n[ITER {}] Saving Gaussians".format(iteration))
                 scene.save(iteration)
 
-            if iteration in [50, 100, 500] or iteration % 1000 == 0:
+            if iteration % 1000 == 0:
                 progress_report(iteration, scene, render, render_params)
 
             # Densification
