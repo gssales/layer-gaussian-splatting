@@ -17,7 +17,7 @@ from scene.brdf import get_brdf_reflectance
 from scene.cameras import Camera
 from scene.gaussian_model import GaussianModel
 from utils.point_utils import depth_to_normal
-from utils.sh_utils import eval_sh
+from utils.sh_utils import RGB2SH, eval_sh
 
 def reflection(rayd, normal):
     refl = rayd - 2*normal*torch.sum(rayd*normal, dim=-1, keepdim=True)
@@ -109,6 +109,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
                 dc, shs = pc.get_features_dc, pc.get_features_rest
             else:
                 shs = pc.get_features
+                shs[:, 0, 3] = RGB2SH(opacity.squeeze(-1))
     else:
         colors_precomp = override_color
 
@@ -167,6 +168,10 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
     roughness_map = out_ts[:,6:7]
     env_scope_mask = out_ts[:,7:8]
 
+    image_alpha = rendered_image[:,3:4, :, :]
+    image_alpha_compose = 1 - image_alpha[1]
+    rendered_image = rendered_image[:,:3, :, :]
+
     alpha_compose = 1 - alpha_map[1]
     if reflection_training:
         normalized_normal_map = (normal_map.permute(0,2,3,1) / torch.norm(normal_map.permute(0,2,3,1), dim=-1, keepdim=True).clamp(min=1e-6)).permute(0,3,1,2)
@@ -180,10 +185,10 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
             reflectance = torch.ones_like(specular_map)
 
         final_image_layers = rendered_image * (1 - specular_map) + refl_color * specular_map * reflectance
-        final_image = final_image_layers[0] * alpha_compose + final_image_layers[1]
+        final_image = final_image_layers[0] * image_alpha_compose + final_image_layers[1]
     else:
         refl_color = torch.zeros_like(rendered_image)
-        final_image = rendered_image[0] * alpha_compose + rendered_image[1]
+        final_image = rendered_image[0] * image_alpha_compose + rendered_image[1]
 
     surf_normal = torch.zeros_like(normal_map)
     if normal_regularization:
@@ -211,6 +216,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
         "normal_map" : normal_map,
         "surf_normal" : surf_normal,
         "alpha_map" : alpha_map,
+        "image_alpha" : image_alpha,
         "env_scope_mask" : env_scope_mask,
         }
     

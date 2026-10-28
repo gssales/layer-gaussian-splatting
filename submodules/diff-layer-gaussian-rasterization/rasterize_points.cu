@@ -170,8 +170,9 @@ RasterizeGaussiansBackwardCUDA(
 	torch::Tensor dL_dcolors = torch::zeros({P, NUM_CHANNELS}, means3D.options());
 	torch::Tensor dL_dconic = torch::zeros({P, 2, 2}, means3D.options());
 	torch::Tensor dL_dopacity = torch::zeros({P, 1}, means3D.options());
+	torch::Tensor dL_dsh_opacity = torch::zeros({P, 1}, means3D.options());
 	torch::Tensor dL_dcov3D = torch::zeros({P, 6}, means3D.options());
-	torch::Tensor dL_dsh = torch::zeros({P, M, 3}, means3D.options());
+	torch::Tensor dL_dsh = torch::zeros({P, M, 4}, means3D.options());
 	torch::Tensor dL_dscales = torch::zeros({P, 3}, means3D.options());
 	torch::Tensor dL_drotations = torch::zeros({P, 4}, means3D.options());
 	torch::Tensor dL_dinvdepths = torch::zeros({0, 1}, means3D.options());
@@ -216,6 +217,7 @@ RasterizeGaussiansBackwardCUDA(
 			dL_dmeans2D.contiguous().data<float>(),
 			dL_dconic.contiguous().data<float>(),	
 			dL_dopacity.contiguous().data<float>(),
+			dL_dsh_opacity.contiguous().data<float>(),
 			dL_dcolors.contiguous().data<float>(),
 			dL_dinvdepthsptr,
 			dL_dmeans3D.contiguous().data<float>(),

@@ -210,7 +210,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                 print("\n[ITER {}] Saving Gaussians".format(iteration))
                 scene.save(iteration)
 
-            if iteration % 1000 == 0:
+            if iteration in [500] or iteration % 1000 == 0:
                 progress_report(iteration, scene, render, render_params)
 
             # Densification
@@ -365,8 +365,10 @@ def progress_report(iteration, scene : Scene, renderFunc, renderArgs):
         torchvision.utils.save_image(surf_normal, os.path.join(surf_normal_path, f"view_{vind}", f"iter_{iteration}_surf_normal.png"))
 
         alpha_map = render_pkg["alpha_map"]
+        image_alpha = render_pkg["image_alpha"]
         os.makedirs(os.path.join(alpha_path, f"view_{vind}"), exist_ok=True)
         torchvision.utils.save_image(alpha_map, os.path.join(alpha_path, f"view_{vind}", f"iter_{iteration}_alpha_map.png"))
+        torchvision.utils.save_image(image_alpha, os.path.join(alpha_path, f"view_{vind}", f"iter_{iteration}_image_alpha.png"))
 
         alpha_compose = 1 - alpha_map[1]
         depth = render_pkg["depth"]
@@ -378,7 +380,8 @@ def progress_report(iteration, scene : Scene, renderFunc, renderArgs):
         torchvision.utils.save_image(depth_img, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_depth_colormap.png"))
 
         inv_depth = render_pkg["inv_depth"]#.permute(1, 2, 0)
-        torchvision.utils.save_image(inv_depth, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_inv_depth.png"))
+        if inv_depth:
+            torchvision.utils.save_image(inv_depth, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_inv_depth.png"))
 
         depth_stats = render_pkg["depth_stats"]
         mean_depth = depth_stats[..., 0]

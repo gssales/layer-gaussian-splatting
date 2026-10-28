@@ -28,6 +28,7 @@ namespace BACKWARD
 		const float* bg_color,
 		const float2* means2D,
 		const float4* conic_opacity,
+		const float* sh_opacities,
 		const float* colors,
 		const float* input_ts,
 		const float* depths,
@@ -39,6 +40,7 @@ namespace BACKWARD
 		float3* dL_dmean2D,
 		float4* dL_dconic2D,
 		float* dL_dopacity,
+		float* dL_dsh_opacity,
 		float* dL_dcolors,
 		float* dL_dinvdepths,
 		float* dL_dinput_ts);
@@ -63,6 +65,7 @@ namespace BACKWARD
 		const float* dL_dconics,
 		const float* dL_dinvdepth,
 		float* dL_dopacity,
+		float* dL_dsh_opacity,
 		glm::vec3* dL_dmeans,
 		float* dL_dcolor,
 		float* dL_dcov3D,

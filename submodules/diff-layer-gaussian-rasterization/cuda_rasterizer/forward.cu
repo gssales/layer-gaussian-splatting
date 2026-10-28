@@ -17,7 +17,7 @@ namespace cg = cooperative_groups;
 
 // Forward method for converting the input spherical harmonics
 // coefficients of each Gaussian to a simple RGB color.
-__device__ glm::vec3 computeColorFromSH(int idx, int deg, int max_coeffs, const glm::vec3* means, glm::vec3 campos, const float* shs, bool* clamped)
+__device__ glm::vec4 computeColorFromSH(int idx, int deg, int max_coeffs, const glm::vec3* means, glm::vec3 campos, const float* shs, bool* clamped)
 {
 	// The implementation is loosely based on code for 
 	// "Differentiable Point-Based Radiance Fields for 
@@ -26,8 +26,8 @@ __device__ glm::vec3 computeColorFromSH(int idx, int deg, int max_coeffs, const 
 	glm::vec3 dir = pos - campos;
 	dir = dir / glm::length(dir);
 
-	glm::vec3* sh = ((glm::vec3*)shs) + idx * max_coeffs;
-	glm::vec3 result = SH_C0 * sh[0];
+	glm::vec4* sh = ((glm::vec4*)shs) + idx * max_coeffs;
+	glm::vec4 result = SH_C0 * sh[0];
 
 	if (deg > 0)
 	{
@@ -172,6 +172,7 @@ __global__ void preprocessCUDA(int P, int D, int M,
 	float* cov3Ds,
 	float* rgb,
 	float4* conic_opacity,
+	float* sh_opacity,
 	const dim3 grid,
 	uint32_t* tiles_touched,
 	bool prefiltered,
@@ -255,12 +256,15 @@ __global__ void preprocessCUDA(int P, int D, int M,
 
 	// If colors have been precomputed, use them, otherwise convert
 	// spherical harmonics coefficients to RGB color.
+	sh_opacity[idx] = opacities[idx] * h_convolution_scaling;
 	if (colors_precomp == nullptr)
 	{
-		glm::vec3 result = computeColorFromSH(idx, D, M, (glm::vec3*)orig_points, *cam_pos, shs, clamped);
+		glm::vec4 result = computeColorFromSH(idx, D, M, (glm::vec3*)orig_points, *cam_pos, shs, clamped);
 		rgb[idx * C + 0] = result.x;
 		rgb[idx * C + 1] = result.y;
 		rgb[idx * C + 2] = result.z;
+		rgb[idx * C + 3] = 1.0f;
+		sh_opacity[idx] = result.w;
 	}
 
 	// Store some useful helper data for the next steps.
@@ -286,6 +290,7 @@ renderCUDA(
 	const float* __restrict__ features,
 	const float* __restrict__ input_ts,
 	const float4* __restrict__ conic_opacity,
+	const float* __restrict__ sh_opacities,
 	float* __restrict__ final_T,
 	uint32_t* __restrict__ n_contrib,
 	const float* __restrict__ bg_color,
@@ -318,9 +323,12 @@ renderCUDA(
 	__shared__ int collected_id[BLOCK_SIZE];
 	__shared__ float2 collected_xy[BLOCK_SIZE];
 	__shared__ float4 collected_conic_opacity[BLOCK_SIZE];
+	__shared__ float collected_sh_opacity[BLOCK_SIZE];
 
 	// Initialize helper variables
 	float T = 1.0f;
+	float T_sh = 1.0f; // tracking opacity with SH components
+
 	uint8_t layer = 0;
 	uint32_t contributor = 0;
 	uint32_t last_contributor = 0;
@@ -337,7 +345,8 @@ renderCUDA(
 	if (inside)
 		for (int l = 0; l < K_LAYERS; l++)
 		{
-			final_T[l * H * W + pix_id] = 0.0f;
+			final_T[l * H * W * 2 + pix_id] = 0.0f;
+			final_T[l * H * W * 2 + H * W + pix_id] = 0.0f;
 			n_contrib[l * H * W + pix_id] = -1;
 		}
 
@@ -357,6 +366,7 @@ renderCUDA(
 			collected_id[block.thread_rank()] = coll_id;
 			collected_xy[block.thread_rank()] = points_xy_image[coll_id];
 			collected_conic_opacity[block.thread_rank()] = conic_opacity[coll_id];
+			collected_sh_opacity[block.thread_rank()] = sh_opacities[coll_id];
 		}
 		block.sync();
 
@@ -372,6 +382,7 @@ renderCUDA(
 			float2 xy = collected_xy[j];
 			float2 d = { xy.x - pixf.x, xy.y - pixf.y };
 			float4 con_o = collected_conic_opacity[j];
+			float sh_opacity = collected_sh_opacity[j];
 			float power = -0.5f * (con_o.x * d.x * d.x + con_o.z * d.y * d.y) - con_o.y * d.x * d.y;
 			if (power > 0.0f)
 				continue;
@@ -381,6 +392,7 @@ renderCUDA(
 			// and its exponential falloff from mean.
 			// Avoid numerical instabilities (see paper appendix). 
 			float alpha = min(0.99f, con_o.w * exp(power));
+			float sh_alpha = min(0.99f, sh_opacity * exp(power));
 			if (alpha < 1.0f / 255.0f)
 				continue;
 			float test_T = T * (1 - alpha);
@@ -392,7 +404,7 @@ renderCUDA(
 
 			depth_between = (depths[collected_id[j]] - last_depth) / (depths[collected_id[j]]*depths[collected_id[j]]);
 			if (layer < K_LAYERS-1 && depth_between >= 0.005f) {
-				if (T >= 0.25f && T < 0.75f) {
+				if (T_sh >= 0.25f && T_sh < 0.9f) {
 					layer++;
 					for (int ch = 0; ch < CHANNELS; ch++) {
 						out_color[layer * H * W * CHANNELS + ch * H * W + pix_id] = C[ch];
@@ -404,10 +416,12 @@ renderCUDA(
 						out_data[ch] = 0.0f;
 					}
 
-					final_T[layer * H * W + pix_id] = T;
-					n_contrib[layer * H * W + pix_id] = contributor;
+					final_T[layer * H * W * 2 + pix_id] = T;
+					final_T[layer * H * W * 2 + H * W + pix_id] = T_sh;
+					n_contrib[layer * H * W + pix_id] = contributor-1;
 
 					T = 1.0f;
+					T_sh = 1.0f;
 					test_T = 1 - alpha;
 				}
 			}
@@ -415,6 +429,7 @@ renderCUDA(
 			// Eq. (3) from 3D Gaussian splatting paper.
 			for (int ch = 0; ch < CHANNELS; ch++) // Assuming 3 channels for RGB
 				C[ch] += features[collected_id[j] * CHANNELS + ch] * alpha * T;
+				// C[ch] += features[collected_id[j] * CHANNELS + ch] * sh_alpha * T_sh;
 
 			for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
 				out_data[ch] += input_ts[collected_id[j] * NUM_CHANNELS_INPUT_DATA + ch] * alpha * T;
@@ -427,6 +442,7 @@ renderCUDA(
 			last_depth = depths[collected_id[j]];
 
 			T = test_T;
+			T_sh = T_sh * (1 - sh_alpha);
 
 			// Keep track of last range entry to update this
 			// pixel.
@@ -444,6 +460,7 @@ renderCUDA(
 		depth_stats[2 * H * W + pix_id] = last_contributor;
 
 		final_T[pix_id] = T;
+		final_T[H * W + pix_id] = T_sh;
 		n_contrib[pix_id] = last_contributor;
 		for (int ch = 0; ch < CHANNELS; ch++) // Assuming 3 channels for RGB
 			out_color[ch * H * W + pix_id] = C[ch];
@@ -465,6 +482,7 @@ void FORWARD::render(
 	const float* colors,
 	const float* input_ts,
 	const float4* conic_opacity,
+	const float* sh_opacity,
 	float* final_T,
 	uint32_t* n_contrib,
 	const float* bg_color,
@@ -482,6 +500,7 @@ void FORWARD::render(
 		colors,
 		input_ts,
 		conic_opacity,
+		sh_opacity,
 		final_T,
 		n_contrib,
 		bg_color,
@@ -516,6 +535,7 @@ void FORWARD::preprocess(int P, int D, int M,
 	float* cov3Ds,
 	float* rgb,
 	float4* conic_opacity,
+	float* sh_opacity,
 	const dim3 grid,
 	uint32_t* tiles_touched,
 	bool prefiltered,
@@ -545,6 +565,7 @@ void FORWARD::preprocess(int P, int D, int M,
 		cov3Ds,
 		rgb,
 		conic_opacity,
+		sh_opacity,
 		grid,
 		tiles_touched,
 		prefiltered,
