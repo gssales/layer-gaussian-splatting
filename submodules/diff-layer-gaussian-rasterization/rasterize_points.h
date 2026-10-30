@@ -21,6 +21,7 @@ RasterizeGaussiansCUDA(
 	const torch::Tensor& means3D,
 	const torch::Tensor& colors,
 	const torch::Tensor& opacity,
+	const torch::Tensor& opacity_attenuation_shs,
 	const torch::Tensor& input_ts,
 	const torch::Tensor& scales,
 	const torch::Tensor& rotations,
@@ -39,13 +40,14 @@ RasterizeGaussiansCUDA(
 	const bool antialiasing,
 	const bool debug);
 
-std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor>
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor>
 RasterizeGaussiansBackwardCUDA(
  	const torch::Tensor& background,
 	const torch::Tensor& means3D,
 	const torch::Tensor& radii,
 	const torch::Tensor& colors,
 	const torch::Tensor& opacities,
+	const torch::Tensor& opacity_attenuation_shs,
 	const torch::Tensor& input_ts,
 	const torch::Tensor& scales,
 	const torch::Tensor& rotations,

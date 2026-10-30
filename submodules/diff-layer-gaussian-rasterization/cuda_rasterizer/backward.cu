@@ -141,6 +141,62 @@ __device__ void computeColorFromSH(int idx, int deg, int max_coeffs, const glm::
 	dL_dmeans[idx] += glm::vec3(dL_dmean.x, dL_dmean.y, dL_dmean.z);
 }
 
+
+// Backpropagate a = f_SH(direction)^2, using the same coefficient
+// layout as computeAttenuationFromSH in forward.cu (no DC term).
+__device__ void computeAttenuationFromSHBackward(
+    int idx, int deg, int max_coeffs,
+    const glm::vec3* means, glm::vec3 campos,
+    const float* shs, const float* dL_dattenuation,
+    glm::vec3* dL_dmeans, float* dL_dshs)
+{
+    if (deg <= 0) return;
+    const glm::vec3 dir_orig = means[idx] - campos;
+    const glm::vec3 dir = dir_orig / glm::length(dir_orig);
+    const float x = dir.x, y = dir.y, z = dir.z;
+    const float xx = x*x, yy = y*y, zz = z*z;
+    const float xy = x*y, yz = y*z, xz = x*z;
+    const float* sh = shs + idx * max_coeffs;
+    float* grad = dL_dshs + idx * max_coeffs;
+    float basis[15] = {0.f};
+    glm::vec3 deriv[15];
+    basis[0] = -SH_C1*y; deriv[0] = glm::vec3(0, -SH_C1, 0);
+    basis[1] =  SH_C1*z; deriv[1] = glm::vec3(0, 0, SH_C1);
+    basis[2] = -SH_C1*x; deriv[2] = glm::vec3(-SH_C1, 0, 0);
+    int count = 3;
+    if (deg > 1) {
+        basis[3] = SH_C2[0]*xy; deriv[3] = glm::vec3(SH_C2[0]*y, SH_C2[0]*x, 0);
+        basis[4] = SH_C2[1]*yz; deriv[4] = glm::vec3(0, SH_C2[1]*z, SH_C2[1]*y);
+        basis[5] = SH_C2[2]*(2*zz-xx-yy); deriv[5] = glm::vec3(-2*SH_C2[2]*x,-2*SH_C2[2]*y,4*SH_C2[2]*z);
+        basis[6] = SH_C2[3]*xz; deriv[6] = glm::vec3(SH_C2[3]*z,0,SH_C2[3]*x);
+        basis[7] = SH_C2[4]*(xx-yy); deriv[7] = glm::vec3(2*SH_C2[4]*x,-2*SH_C2[4]*y,0);
+        count = 8;
+    }
+    if (deg > 2) {
+        basis[8] = SH_C3[0]*y*(3*xx-yy); deriv[8] = glm::vec3(6*SH_C3[0]*xy,3*SH_C3[0]*(xx-yy),0);
+        basis[9] = SH_C3[1]*xy*z; deriv[9] = glm::vec3(SH_C3[1]*yz,SH_C3[1]*xz,SH_C3[1]*xy);
+        basis[10] = SH_C3[2]*y*(4*zz-xx-yy); deriv[10] = glm::vec3(-2*SH_C3[2]*xy,SH_C3[2]*(4*zz-xx-3*yy),8*SH_C3[2]*yz);
+        basis[11] = SH_C3[3]*z*(2*zz-3*xx-3*yy); deriv[11] = glm::vec3(-6*SH_C3[3]*xz,-6*SH_C3[3]*yz,3*SH_C3[3]*(2*zz-xx-yy));
+        basis[12] = SH_C3[4]*x*(4*zz-xx-yy); deriv[12] = glm::vec3(SH_C3[4]*(4*zz-3*xx-yy),-2*SH_C3[4]*xy,8*SH_C3[4]*xz);
+        basis[13] = SH_C3[5]*z*(xx-yy); deriv[13] = glm::vec3(2*SH_C3[5]*xz,-2*SH_C3[5]*yz,SH_C3[5]*(xx-yy));
+        basis[14] = SH_C3[6]*x*(xx-3*yy); deriv[14] = glm::vec3(3*SH_C3[6]*(xx-yy),-6*SH_C3[6]*xy,0);
+        count = 15;
+    }
+    float f = 0.f;
+    glm::vec3 df_ddir(0.f);
+    for (int k=0; k<count; ++k) {
+        f += basis[k] * sh[k];
+        df_ddir += deriv[k] * sh[k];
+    }
+    const float dL_df = dL_dattenuation[idx] * 2.f * f;
+    for (int k=0; k<count; ++k) grad[k] = dL_df * basis[k];
+    const glm::vec3 dL_ddir = dL_df * df_ddir;
+    const float3 dmean = dnormvdv(
+        float3{dir_orig.x,dir_orig.y,dir_orig.z},
+        float3{dL_ddir.x,dL_ddir.y,dL_ddir.z});
+    dL_dmeans[idx] += glm::vec3(dmean.x,dmean.y,dmean.z);
+}
+
 // Backward version of INVERSE 2D covariance matrix computation
 // (due to length launched as separate kernel before other 
 // backward steps contained in preprocess)
@@ -401,6 +457,10 @@ __global__ void preprocessCUDA(
 	const float3* means,
 	const int* radii,
 	const float* shs,
+	const float* opacity_attenuation,
+	const float* opacity_attenuation_shs,
+	const float* dL_dopacity_attenuation,
+	float* dL_dopacity_attenuation_shs,
 	const bool* clamped,
 	const glm::vec3* scales,
 	const glm::vec4* rotations,
@@ -443,6 +503,10 @@ __global__ void preprocessCUDA(
 	if (shs)
 		computeColorFromSH(idx, D, M, (glm::vec3*)means, *campos, shs, clamped, (glm::vec3*)dL_dcolor, (glm::vec3*)dL_dmeans, (glm::vec3*)dL_dsh);
 
+	if (opacity_attenuation_shs)
+		computeAttenuationFromSHBackward(idx, D, M-1, (glm::vec3*)means, *campos,
+			opacity_attenuation_shs, dL_dopacity_attenuation, dL_dmeans, dL_dopacity_attenuation_shs);
+
 	// Compute gradient updates due to computing covariance from scale/rotation
 	if (scales)
 		computeCov3D(idx, scales[idx], scale_modifier, rotations[idx], dL_dcov3D, dL_dscale, dL_drot);
@@ -458,6 +522,7 @@ renderCUDA(
 	const float* __restrict__ bg_color,
 	const float2* __restrict__ points_xy_image,
 	const float4* __restrict__ conic_opacity,
+	const float* __restrict__ opacity_attenuation,
 	const float* __restrict__ colors,
 	const float* __restrict__ input_ts,
 	const float* __restrict__ depths,
@@ -469,6 +534,7 @@ renderCUDA(
 	float3* __restrict__ dL_dmean2D,
 	float4* __restrict__ dL_dconic2D,
 	float* __restrict__ dL_dopacity,
+	float* __restrict__ dL_dopacity_attenuation,
 	float* __restrict__ dL_dcolors,
 	float* __restrict__ dL_dinvdepths,
 	float* __restrict__ dL_dinput_ts
@@ -494,6 +560,7 @@ renderCUDA(
 	__shared__ int collected_id[BLOCK_SIZE];
 	__shared__ float2 collected_xy[BLOCK_SIZE];
 	__shared__ float4 collected_conic_opacity[BLOCK_SIZE];
+	__shared__ float collected_opac_attenuation[BLOCK_SIZE];
 	__shared__ float collected_colors[C * BLOCK_SIZE];
 	__shared__ float collected_depths[BLOCK_SIZE];
 	__shared__ float collected_input_ts[NUM_CHANNELS_INPUT_DATA * BLOCK_SIZE];
@@ -504,12 +571,16 @@ renderCUDA(
 	float T_final = inside ? final_Ts[pix_id] : 0;
 	float T = T_final;
 
+	float T_final_sh = inside ? final_Ts[H * W + pix_id] : 0;
+	float T_sh = T_final_sh;
+
 	// We start from the back. The ID of the last contributing
 	// Gaussian is known from each pixel from the forward.
 	uint32_t contributor = toDo;
 	const int last_contributor = inside ? n_contrib[pix_id] : 0;
 	const int next_layer_contributor = inside ? n_contrib[1 * H * W + pix_id] : 0;
-	const float next_layer_T = inside ? final_Ts[1 * H * W + pix_id] : 0;
+	const float next_layer_T = inside ? final_Ts[1 * H * W * 2 + pix_id] : 0;
+	const float next_layer_T_sh = inside ? final_Ts[1 * H * W * 2 + H * W + pix_id] : 0;
 	// if (pix_id == 0)
 	// printf("contributor: %d, last_contributor: %d, next_layer_contributor: %d, next_layer_T: %f\n", contributor, last_contributor, next_layer_contributor, next_layer_T);
 
@@ -533,9 +604,10 @@ renderCUDA(
 	}
 
 	float last_alpha = 0;
-	float last_color[K_LAYERS * C] = { 0 };
+	float last_sh_alpha = 0;
+	float last_color[C] = { 0 };
 	float last_invdepth = 0;
-	float last_input_item[K_LAYERS * NUM_CHANNELS_INPUT_DATA] = { 0 };
+	float last_input_item[NUM_CHANNELS_INPUT_DATA] = { 0 };
 
 	// Gradient of pixel coordinate w.r.t. normalized 
 	// screen-space viewport corrdinates (-1 to 1)
@@ -555,6 +627,7 @@ renderCUDA(
 			collected_id[block.thread_rank()] = coll_id;
 			collected_xy[block.thread_rank()] = points_xy_image[coll_id];
 			collected_conic_opacity[block.thread_rank()] = conic_opacity[coll_id];
+			collected_opac_attenuation[block.thread_rank()] = opacity_attenuation[coll_id];
 			for (int i = 0; i < C; i++)
 				collected_colors[i * BLOCK_SIZE + block.thread_rank()] = colors[coll_id * C + i];
 
@@ -580,42 +653,61 @@ renderCUDA(
 				layer++;
 				T = next_layer_T;
 				T_final = next_layer_T;
+				T_sh = next_layer_T_sh;
+				T_final_sh = next_layer_T_sh;
+
+				last_alpha = 0;
+				last_sh_alpha = 0;
+				for (int ch = 0; ch < C; ch++)
+					last_color[ch] = 0;
+				last_invdepth = 0;
+				for (int i = 0; i < NUM_CHANNELS_INPUT_DATA; i++)
+					last_input_item[i] = 0;
 			}
 
 			// Compute blending values, as before.
 			const float2 xy = collected_xy[j];
 			const float2 d = { xy.x - pixf.x, xy.y - pixf.y };
 			const float4 con_o = collected_conic_opacity[j];
+			const float opacity_attenuation = collected_opac_attenuation[j];
 			const float power = -0.5f * (con_o.x * d.x * d.x + con_o.z * d.y * d.y) - con_o.y * d.x * d.y;
 			if (power > 0.0f)
 				continue;
 
 			const float G = exp(power);
 			const float alpha = min(0.99f, con_o.w * G);
+			const float attenuation_factor = expf(-opacity_attenuation);
+			const float attenuated_alpha = con_o.w * attenuation_factor;
+			const float sh_alpha = min(0.99f, attenuated_alpha * G);
 			if (alpha < 1.0f / 255.0f)
 				continue;
 
 			T = T / (1.f - alpha);
+			T_sh = T_sh / (1.f - sh_alpha);
 			const float dchannel_dcolor = alpha * T;
 
 			// Propagate gradients to per-Gaussian colors and keep
 			// gradients w.r.t. alpha (blending factor for a Gaussian/pixel
 			// pair).
 			float dL_dalpha = 0.0f;
+			float dL_dsh_alpha = 0.0f;
 			const int global_id = collected_id[j];
 			for (int ch = 0; ch < C; ch++)
 			{
 				const float c = collected_colors[ch * BLOCK_SIZE + j];
 				// Update last color (to be used in the next iteration)
-				accum_rec[ch] = last_alpha * last_color[layer * C + ch] + (1.f - last_alpha) * accum_rec[ch];
+				accum_rec[layer * C + ch] = last_sh_alpha * last_color[ch] + (1.f - last_sh_alpha) * accum_rec[layer * C + ch];
+				// accum_rec[layer * C + ch] = last_alpha * last_color[ch] + (1.f - last_alpha) * accum_rec[layer * C + ch];
 				last_color[ch] = c;
 
-				const float dL_dchannel = dL_dpixel[ch];
-				dL_dalpha += (c - accum_rec[ch]) * dL_dchannel;
+				const float dL_dchannel = dL_dpixel[layer * C + ch];
+				dL_dsh_alpha += (c - accum_rec[layer * C + ch]) * dL_dchannel;
+				// dL_dalpha += (c - accum_rec[layer * C + ch]) * dL_dchannel;
 				// Update the gradients w.r.t. color of the Gaussian. 
 				// Atomic, since this pixel is just one of potentially
 				// many that were affected by this Gaussian.
-				atomicAdd(&(dL_dcolors[global_id * C + ch]), dchannel_dcolor * dL_dchannel);
+				atomicAdd(&(dL_dcolors[global_id * C + ch]), sh_alpha * T_sh * dL_dchannel);
+				// atomicAdd(&(dL_dcolors[global_id * C + ch]), dchannel_dcolor * dL_dchannel);
 			}
 			// Propagate gradients from inverse depth to alphaas and
 			// per Gaussian inverse depths
@@ -631,26 +723,29 @@ renderCUDA(
 			for (int i = 0; i < NUM_CHANNELS_INPUT_DATA; i++)
 			{
 				const float input_item = collected_input_ts[i * BLOCK_SIZE + j];
-				accum_input_ts_rec[i] = last_alpha * last_input_item[i] + (1.f - last_alpha) * accum_input_ts_rec[i];
+				accum_input_ts_rec[layer * NUM_CHANNELS_INPUT_DATA + i] = last_alpha * last_input_item[i] + (1.f - last_alpha) * accum_input_ts_rec[layer * NUM_CHANNELS_INPUT_DATA + i];
 				last_input_item[i] = input_item;
-				dL_dalpha += (input_item - accum_input_ts_rec[i]) * dL_dinput_item[i];
-				atomicAdd(&(dL_dinput_ts[global_id * NUM_CHANNELS_INPUT_DATA + i]), dchannel_dcolor * dL_dinput_item[i]);
+				dL_dalpha += (input_item - accum_input_ts_rec[layer * NUM_CHANNELS_INPUT_DATA + i]) * dL_dinput_item[layer * NUM_CHANNELS_INPUT_DATA + i];
+				atomicAdd(&(dL_dinput_ts[global_id * NUM_CHANNELS_INPUT_DATA + i]), dchannel_dcolor * dL_dinput_item[layer * NUM_CHANNELS_INPUT_DATA + i]);
 			}
 
 			dL_dalpha *= T;
+			dL_dsh_alpha *= T_sh;
 			// Update last alpha (to be used in the next iteration)
 			last_alpha = alpha;
+			last_sh_alpha = sh_alpha;
 
 			// Account for fact that alpha also influences how much of
 			// the background color is added if nothing left to blend
-			float bg_dot_dpixel = 0;
-			for (int i = 0; i < C; i++)
-				bg_dot_dpixel += bg_color[i] * dL_dpixel[i];
-			dL_dalpha += (-T_final / (1.f - alpha)) * bg_dot_dpixel;
+			// float bg_dot_dpixel = 0;
+			// for (int i = 0; i < C; i++)
+			// 	bg_dot_dpixel += bg_color[i] * dL_dpixel[i];
+			// dL_dalpha += (-T_final / (1.f - alpha)) * bg_dot_dpixel;
 
 
 			// Helpful reusable temporary variables
 			const float dL_dG = con_o.w * dL_dalpha;
+			const float dL_dG_sh = attenuated_alpha * dL_dsh_alpha;
 			const float gdx = G * d.x;
 			const float gdy = G * d.y;
 			const float dG_ddelx = -gdx * con_o.x - gdy * con_o.y;
@@ -659,14 +754,21 @@ renderCUDA(
 			// Update gradients w.r.t. 2D mean position of the Gaussian
 			atomicAdd(&dL_dmean2D[global_id].x, dL_dG * dG_ddelx * ddelx_dx);
 			atomicAdd(&dL_dmean2D[global_id].y, dL_dG * dG_ddely * ddely_dy);
+			atomicAdd(&dL_dmean2D[global_id].x, dL_dG_sh * dG_ddelx * ddelx_dx);
+			atomicAdd(&dL_dmean2D[global_id].y, dL_dG_sh * dG_ddely * ddely_dy);
 
 			// Update gradients w.r.t. 2D covariance (2x2 matrix, symmetric)
 			atomicAdd(&dL_dconic2D[global_id].x, -0.5f * gdx * d.x * dL_dG);
 			atomicAdd(&dL_dconic2D[global_id].y, -0.5f * gdx * d.y * dL_dG);
 			atomicAdd(&dL_dconic2D[global_id].w, -0.5f * gdy * d.y * dL_dG);
+			atomicAdd(&dL_dconic2D[global_id].x, -0.5f * gdx * d.x * dL_dG_sh);
+			atomicAdd(&dL_dconic2D[global_id].y, -0.5f * gdx * d.y * dL_dG_sh);
+			atomicAdd(&dL_dconic2D[global_id].w, -0.5f * gdy * d.y * dL_dG_sh);
 
 			// Update gradients w.r.t. opacity of the Gaussian
-			atomicAdd(&(dL_dopacity[global_id]), G * dL_dalpha);
+			atomicAdd(&(dL_dopacity[global_id]), G * (dL_dalpha + attenuation_factor * dL_dsh_alpha));
+			// atomicAdd(&(dL_dopacity[global_id]), G * dL_dalpha);
+			atomicAdd(&(dL_dopacity_attenuation[global_id]), -attenuated_alpha * G * dL_dsh_alpha);
 		}
 	}
 }
@@ -676,8 +778,10 @@ void BACKWARD::preprocess(
 	const float3* means3D,
 	const int* radii,
 	const float* shs,
+	const float* opacity_attenuation_shs,
 	const bool* clamped,
 	const float* opacities,
+	const float* opacity_attenuation,
 	const glm::vec3* scales,
 	const glm::vec4* rotations,
 	const float scale_modifier,
@@ -691,6 +795,8 @@ void BACKWARD::preprocess(
 	const float* dL_dconic,
 	const float* dL_dinvdepth,
 	float* dL_dopacity,
+	const float* dL_dopacity_attenuation,
+	float* dL_dopacity_attenuation_shs,
 	glm::vec3* dL_dmean3D,
 	float* dL_dcolor,
 	float* dL_dcov3D,
@@ -729,6 +835,10 @@ void BACKWARD::preprocess(
 		(float3*)means3D,
 		radii,
 		shs,
+		opacity_attenuation,
+		opacity_attenuation_shs,
+		dL_dopacity_attenuation,
+		dL_dopacity_attenuation_shs,
 		clamped,
 		(glm::vec3*)scales,
 		(glm::vec4*)rotations,
@@ -753,6 +863,7 @@ void BACKWARD::render(
 	const float* bg_color,
 	const float2* means2D,
 	const float4* conic_opacity,
+	const float* opacity_attenuation,
 	const float* colors,
 	const float* input_ts,
 	const float* depths,
@@ -764,6 +875,7 @@ void BACKWARD::render(
 	float3* dL_dmean2D,
 	float4* dL_dconic2D,
 	float* dL_dopacity,
+	float* dL_dopacity_attenuation,
 	float* dL_dcolors,
 	float* dL_dinvdepths,
 	float* dL_dinput_ts)
@@ -775,6 +887,7 @@ void BACKWARD::render(
 		bg_color,
 		means2D,
 		conic_opacity,
+		opacity_attenuation,
 		colors,
 		input_ts,
 		depths,
@@ -786,6 +899,7 @@ void BACKWARD::render(
 		dL_dmean2D,
 		dL_dconic2D,
 		dL_dopacity,
+		dL_dopacity_attenuation,
 		dL_dcolors,
 		dL_dinvdepths,
 		dL_dinput_ts

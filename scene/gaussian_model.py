@@ -65,6 +65,7 @@ class GaussianModel:
         self._scaling = torch.empty(0)
         self._rotation = torch.empty(0)
         self._opacity = torch.empty(0)
+        self._opacity_attenuation = torch.empty(0)
         self._specular = torch.empty(0)
         self._roughness = torch.empty(0)
         self.max_radii2D = torch.empty(0)
@@ -90,6 +91,7 @@ class GaussianModel:
             self._scaling,
             self._rotation,
             self._opacity,
+            self._opacity_attenuation,
             self._specular,
             self._roughness,
             self.max_radii2D,
@@ -107,6 +109,7 @@ class GaussianModel:
         self._scaling, 
         self._rotation, 
         self._opacity,
+        self._opacity_attenuation,
         self._specular,
         self._roughness,
         self.max_radii2D, 
@@ -148,6 +151,10 @@ class GaussianModel:
     @property
     def get_opacity(self):
         return self.opacity_activation(self._opacity)
+
+    @property
+    def get_opacity_attenuation(self):
+        return self._opacity_attenuation
 
     @property
     def get_specular(self):
@@ -220,6 +227,8 @@ class GaussianModel:
         features[:, :3, 0 ] = fused_color
         features[:, 3:, 1:] = 0.0
 
+        opacity_attenuation = torch.ones((fused_point_cloud.shape[0], 1, (self.max_sh_degree + 1) ** 2 - 1), dtype=torch.float, device="cuda") * 1
+
         print("Number of points at initialisation : ", fused_point_cloud.shape[0])
 
         dist2 = torch.clamp_min(distCUDA2(torch.from_numpy(np.asarray(pcd.points)).float().cuda()), 0.0000001)
@@ -237,6 +246,7 @@ class GaussianModel:
         self._scaling = nn.Parameter(scales.requires_grad_(True))
         self._rotation = nn.Parameter(rots.requires_grad_(True))
         self._opacity = nn.Parameter(opacities.requires_grad_(True))
+        self._opacity_attenuation = nn.Parameter(opacity_attenuation.transpose(1, 2).contiguous().requires_grad_(True))
         self._specular = nn.Parameter(speculars.requires_grad_(True))
         self._roughness = nn.Parameter(roughness.requires_grad_(True))
         self.max_radii2D = torch.zeros((self.get_xyz.shape[0]), device="cuda")
@@ -259,6 +269,7 @@ class GaussianModel:
             {'params': [self._xyz], 'lr': training_args.position_lr_init * self.spatial_lr_scale, "name": "xyz"},
             {'params': [self._features_dc], 'lr': training_args.feature_lr, "name": "f_dc"},
             {'params': [self._features_rest], 'lr': training_args.feature_lr / 20.0, "name": "f_rest"},
+            {'params': [self._opacity_attenuation], 'lr': training_args.feature_lr / 20.0, "name": "opacity_attenuation"},
             {'params': [self._opacity], 'lr': training_args.opacity_lr, "name": "opacity"},
             {'params': [self._scaling], 'lr': training_args.scaling_lr, "name": "scaling"},
             {'params': [self._rotation], 'lr': training_args.rotation_lr, "name": "rotation"},
@@ -308,6 +319,8 @@ class GaussianModel:
         for i in range(self._features_rest.shape[1]*self._features_rest.shape[2]):
             l.append('f_rest_{}'.format(i))
         l.append('opacity')
+        for i in range(self._opacity_attenuation.shape[1]*self._opacity_attenuation.shape[2]):
+            l.append('opacity_attenuation_{}'.format(i))
         l.append('specular')
         l.append('roughness')
         for i in range(self._scaling.shape[1]):
@@ -324,6 +337,7 @@ class GaussianModel:
         f_dc = self._features_dc.detach().transpose(1, 2).flatten(start_dim=1).contiguous().cpu().numpy()
         f_rest = self._features_rest.detach().transpose(1, 2).flatten(start_dim=1).contiguous().cpu().numpy()
         opacities = self._opacity.detach().cpu().numpy()
+        opacity_attenuation = self._opacity_attenuation.detach().transpose(1, 2).flatten(start_dim=1).contiguous().cpu().numpy()
         speculars = self._specular.detach().cpu().numpy()
         roughness = self._roughness.detach().cpu().numpy()
         scale = self._scaling.detach().cpu().numpy()
@@ -332,7 +346,7 @@ class GaussianModel:
         dtype_full = [(attribute, 'f4') for attribute in self.construct_list_of_attributes()]
 
         elements = np.empty(xyz.shape[0], dtype=dtype_full)
-        attributes = np.concatenate((xyz, normals, f_dc, f_rest, opacities, speculars, roughness, scale, rotation), axis=1)
+        attributes = np.concatenate((xyz, normals, f_dc, f_rest, opacities, opacity_attenuation, speculars, roughness, scale, rotation), axis=1)
         elements[:] = list(map(tuple, attributes))
         el = PlyElement.describe(elements, 'vertex')
         PlyData([el]).write(path)
@@ -419,6 +433,14 @@ class GaussianModel:
         # Reshape (P,F*SH_coeffs) to (P, F, SH_coeffs except DC)
         features_extra = features_extra.reshape((features_extra.shape[0], 3, (self.max_sh_degree + 1) ** 2 - 1))
 
+        extra_opacity_names = [p.name for p in plydata.elements[0].properties if p.name.startswith("opacity_attenuation_")]
+        extra_opacity_names = sorted(extra_opacity_names, key = lambda x: int(x.split('_')[-1]))
+        opacity_attenuation = np.zeros((xyz.shape[0], len(extra_opacity_names)))
+        for idx, attr_name in enumerate(extra_opacity_names):
+            opacity_attenuation[:, idx] = np.asarray(plydata.elements[0][attr_name])
+        # Reshape (P, SH_coeffs) to (P, 1, SH_coeffs)
+        opacity_attenuation = opacity_attenuation.reshape((opacity_attenuation.shape[0], 1, (self.max_sh_degree + 1) ** 2 - 1))
+
         scale_names = [p.name for p in plydata.elements[0].properties if p.name.startswith("scale_")]
         scale_names = sorted(scale_names, key = lambda x: int(x.split('_')[-1]))
         scales = np.zeros((xyz.shape[0], len(scale_names)))
@@ -439,6 +461,7 @@ class GaussianModel:
         self._features_dc = nn.Parameter(torch.tensor(features_dc, dtype=torch.float, device="cuda").transpose(1, 2).contiguous().requires_grad_(True))
         self._features_rest = nn.Parameter(torch.tensor(features_extra, dtype=torch.float, device="cuda").transpose(1, 2).contiguous().requires_grad_(True))
         self._opacity = nn.Parameter(torch.tensor(opacities, dtype=torch.float, device="cuda").requires_grad_(True))
+        self._opacity_attenuation = nn.Parameter(torch.tensor(opacity_attenuation, dtype=torch.float, device="cuda").transpose(1, 2).contiguous().requires_grad_(True))
         self._specular = nn.Parameter(torch.tensor(speculars, dtype=torch.float, device="cuda").requires_grad_(True))
         self._roughness = nn.Parameter(torch.tensor(roughness, dtype=torch.float, device="cuda").requires_grad_(True))
         self._scaling = nn.Parameter(torch.tensor(scales, dtype=torch.float, device="cuda").requires_grad_(True))
@@ -488,6 +511,7 @@ class GaussianModel:
         self._features_dc = optimizable_tensors["f_dc"]
         self._features_rest = optimizable_tensors["f_rest"]
         self._opacity = optimizable_tensors["opacity"]
+        self._opacity_attenuation = optimizable_tensors["opacity_attenuation"]
         self._specular = optimizable_tensors["specular"]
         self._roughness = optimizable_tensors["roughness"]
         self._scaling = optimizable_tensors["scaling"]
@@ -522,11 +546,12 @@ class GaussianModel:
 
         return optimizable_tensors
 
-    def densification_postfix(self, new_xyz, new_features_dc, new_features_rest, new_opacities, new_specular, new_roughness, new_scaling, new_rotation, new_tmp_radii):
+    def densification_postfix(self, new_xyz, new_features_dc, new_features_rest, new_opacities, new_opacity_attenuation, new_specular, new_roughness, new_scaling, new_rotation, new_tmp_radii):
         d = {"xyz": new_xyz,
         "f_dc": new_features_dc,
         "f_rest": new_features_rest,
         "opacity": new_opacities,
+        "opacity_attenuation": new_opacity_attenuation,
         "specular": new_specular,
         "roughness": new_roughness,
         "scaling" : new_scaling,
@@ -537,6 +562,7 @@ class GaussianModel:
         self._features_dc = optimizable_tensors["f_dc"]
         self._features_rest = optimizable_tensors["f_rest"]
         self._opacity = optimizable_tensors["opacity"]
+        self._opacity_attenuation = optimizable_tensors["opacity_attenuation"]
         self._specular = optimizable_tensors["specular"]
         self._roughness = optimizable_tensors["roughness"]
         self._scaling = optimizable_tensors["scaling"]
@@ -566,11 +592,12 @@ class GaussianModel:
         new_features_dc = self._features_dc[selected_pts_mask].repeat(N,1,1)
         new_features_rest = self._features_rest[selected_pts_mask].repeat(N,1,1)
         new_opacity = self._opacity[selected_pts_mask].repeat(N,1)
+        new_opacity_attenuation = self._opacity_attenuation[selected_pts_mask].repeat(N,1,1)
         new_specular = self._specular[selected_pts_mask].repeat(N,1)
         new_roughness = self._roughness[selected_pts_mask].repeat(N,1)
         new_tmp_radii = self.tmp_radii[selected_pts_mask].repeat(N)
 
-        self.densification_postfix(new_xyz, new_features_dc, new_features_rest, new_opacity, new_specular, new_roughness, new_scaling, new_rotation, new_tmp_radii)
+        self.densification_postfix(new_xyz, new_features_dc, new_features_rest, new_opacity, new_opacity_attenuation, new_specular, new_roughness, new_scaling, new_rotation, new_tmp_radii)
 
         prune_filter = torch.cat((selected_pts_mask, torch.zeros(N * selected_pts_mask.sum(), device="cuda", dtype=bool)))
         self.prune_points(prune_filter)
@@ -585,6 +612,7 @@ class GaussianModel:
         new_features_dc = self._features_dc[selected_pts_mask]
         new_features_rest = self._features_rest[selected_pts_mask]
         new_opacities = self._opacity[selected_pts_mask]
+        new_opacity_attenuation = self._opacity_attenuation[selected_pts_mask]
         new_specular = self._specular[selected_pts_mask]
         new_roughness = self._roughness[selected_pts_mask]
         new_scaling = self._scaling[selected_pts_mask]
@@ -592,7 +620,7 @@ class GaussianModel:
 
         new_tmp_radii = self.tmp_radii[selected_pts_mask]
 
-        self.densification_postfix(new_xyz, new_features_dc, new_features_rest, new_opacities, new_specular, new_roughness, new_scaling, new_rotation, new_tmp_radii)
+        self.densification_postfix(new_xyz, new_features_dc, new_features_rest, new_opacities, new_opacity_attenuation, new_specular, new_roughness, new_scaling, new_rotation, new_tmp_radii)
 
     def densify_and_prune(self, max_grad, min_opacity, mean, extent, max_screen_size, radii):
         grads = self.xyz_gradient_accum / self.denom

@@ -36,6 +36,7 @@ namespace CudaRasterizer
 		float2* means2D;
 		float* cov3D;
 		float4* conic_opacity;
+		float* opacity_attenuation;
 		float* rgb;
 		uint32_t* point_offsets;
 		uint32_t* tiles_touched;

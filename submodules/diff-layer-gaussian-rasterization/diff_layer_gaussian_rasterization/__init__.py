@@ -25,6 +25,7 @@ def rasterize_gaussians(
     colors_precomp,
     input_ts,
     opacities,
+    opacity_attenuation_shs,
     scales,
     rotations,
     cov3Ds_precomp,
@@ -37,6 +38,7 @@ def rasterize_gaussians(
         colors_precomp,
         input_ts,
         opacities,
+        opacity_attenuation_shs,
         scales,
         rotations,
         cov3Ds_precomp,
@@ -53,6 +55,7 @@ class _RasterizeGaussians(torch.autograd.Function):
         colors_precomp,
         input_ts,
         opacities,
+        opacity_attenuation_shs,
         scales,
         rotations,
         cov3Ds_precomp,
@@ -65,6 +68,7 @@ class _RasterizeGaussians(torch.autograd.Function):
             means3D,
             colors_precomp,
             opacities,
+            opacity_attenuation_shs,
             input_ts,
             scales,
             rotations,
@@ -90,7 +94,7 @@ class _RasterizeGaussians(torch.autograd.Function):
         # Keep relevant tensors for backward
         ctx.raster_settings = raster_settings
         ctx.num_rendered = num_rendered
-        ctx.save_for_backward(colors_precomp, means3D, scales, rotations, cov3Ds_precomp, radii, sh, opacities, input_ts, geomBuffer, binningBuffer, imgBuffer)
+        ctx.save_for_backward(colors_precomp, means3D, scales, rotations, cov3Ds_precomp, radii, sh, opacities, opacity_attenuation_shs, input_ts, geomBuffer, binningBuffer, imgBuffer)
         return color, radii, invdepths, depth_stats, out_ts
 
     @staticmethod
@@ -99,7 +103,7 @@ class _RasterizeGaussians(torch.autograd.Function):
         # Restore necessary values from context
         num_rendered = ctx.num_rendered
         raster_settings = ctx.raster_settings
-        colors_precomp, means3D, scales, rotations, cov3Ds_precomp, radii, sh, opacities, input_ts, geomBuffer, binningBuffer, imgBuffer = ctx.saved_tensors
+        colors_precomp, means3D, scales, rotations, cov3Ds_precomp, radii, sh, opacities, opacity_attenuation_shs, input_ts, geomBuffer, binningBuffer, imgBuffer = ctx.saved_tensors
 
         # Restructure args as C++ method expects them
         args = (raster_settings.bg,
@@ -107,6 +111,7 @@ class _RasterizeGaussians(torch.autograd.Function):
                 radii, 
                 colors_precomp, 
                 opacities,
+                opacity_attenuation_shs,
                 input_ts,
                 scales, 
                 rotations, 
@@ -130,7 +135,7 @@ class _RasterizeGaussians(torch.autograd.Function):
                 raster_settings.debug)
 
         # Compute gradients for relevant tensors by invoking backward method
-        grad_means2D, grad_colors_precomp, grad_opacities, grad_means3D, grad_cov3Ds_precomp, grad_sh, grad_scales, grad_rotations, grad_input_ts = _C.rasterize_gaussians_backward(*args)        
+        grad_means2D, grad_colors_precomp, grad_opacities, grad_opacity_attenuation_shs, grad_means3D, grad_cov3Ds_precomp, grad_sh, grad_scales, grad_rotations, grad_input_ts = _C.rasterize_gaussians_backward(*args)        
 
         grads = (
             grad_means3D,
@@ -139,6 +144,7 @@ class _RasterizeGaussians(torch.autograd.Function):
             grad_colors_precomp,
             grad_input_ts,
             grad_opacities,
+            grad_opacity_attenuation_shs,
             grad_scales,
             grad_rotations,
             grad_cov3Ds_precomp,
@@ -178,7 +184,7 @@ class GaussianRasterizer(nn.Module):
             
         return visible
 
-    def forward(self, means3D, means2D, opacities, shs = None, colors_precomp = None, scales = None, rotations = None, cov3D_precomp = None, input_ts = None):
+    def forward(self, means3D, means2D, opacities, shs = None, opacity_attenuation_shs = None, colors_precomp = None, scales = None, rotations = None, cov3D_precomp = None, input_ts = None):
         
         raster_settings = self.raster_settings
 
@@ -190,6 +196,8 @@ class GaussianRasterizer(nn.Module):
         
         if shs is None:
             shs = torch.Tensor([])
+        if opacity_attenuation_shs is None:
+            opacity_attenuation_shs = torch.Tensor([])
         if colors_precomp is None:
             colors_precomp = torch.Tensor([])
         if input_ts is None:
@@ -210,6 +218,7 @@ class GaussianRasterizer(nn.Module):
             colors_precomp,
             input_ts,
             opacities,
+            opacity_attenuation_shs,
             scales, 
             rotations,
             cov3D_precomp,
