@@ -171,14 +171,17 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             Ll1depth = 0
 
         if viewpoint_cam.mask is not None:
-            attenuation = render_pkg["opacity_attenuation"]
-            mask = viewpoint_cam.mask
+            attenuation = render_pkg["attenuation_map"] # [2,1,H,W]
+            mask = viewpoint_cam.mask.cuda() # [1,H,W]
+            mask = mask.unsqueeze(0).repeat(2, 1, 1, 1) # [2,1,H,W]
             ## inside mask should be near 0
             attenuation_inside = attenuation[mask == 0].mean()
             ## outside mask shoulde be > 0
             attenuation_outside = attenuation[mask == 1].mean()
-            attenuation_loss = attenuation_inside + (1.0 - attenuation_outside)
-            loss += opt.lambda_attenuation * attenuation_loss
+            attenuation_loss = opt.lambda_attenuation * (attenuation_inside + (1.0 - attenuation_outside))
+            loss += attenuation_loss
+        else:
+            attenuation_loss = torch.tensor(0.0)
 
         env_scope_mask = render_pkg["env_scope_mask"] if opt.env_scope_radius > 0 else None
          # regularization
@@ -201,12 +204,14 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             # Progress bar
             ema_loss_for_log = 0.4 * loss.item() + 0.6 * ema_loss_for_log
             ema_Ll1depth_for_log = 0.4 * Ll1depth + 0.6 * ema_Ll1depth_for_log
+            ema_attenuation_for_log = 0.4 * attenuation_loss.item() + 0.6 * ema_attenuation_for_log
             ema_normal_for_log = 0.4 * normal_loss.item() + 0.6 * ema_normal_for_log
 
             if iteration % 10 == 0:
                 progress_bar.set_postfix({
                     "Loss": f"{ema_loss_for_log:.{7}f}", 
                     "Normal": f"{ema_normal_for_log:.{5}f}",
+                    "ATTN": f"{ema_attenuation_for_log:.{5}f}",
                     "Points": f"{len(gaussians.get_xyz)}"
                 })
                 progress_bar.update(10)
