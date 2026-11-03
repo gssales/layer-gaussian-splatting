@@ -124,7 +124,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
     normal = pc.get_min_axis(viewpoint_camera.camera_center)
     specular = pc.get_specular
     roughness = pc.get_roughness
-    input_data = torch.cat([depth, alpha, normal, specular, roughness, _scope_mask], dim=1)
+    input_data = torch.cat([depth, alpha, normal, specular, roughness, _scope_mask, torch.zeros_like(opacity)], dim=1)
 
     # Rasterize visible Gaussians to image, obtain their radii (on screen). 
     if separate_sh:
