@@ -164,11 +164,12 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
     depth_stats = depth_stats[:2, :, :]
     
     depth_map = out_ts[:,0:1]
-    alpha_map = out_ts[:,1:2]
+    alpha_map = out_ts[:,1:2] # [K,1,H,W]
     normal_map = out_ts[:,2:5]
     specular_map = out_ts[:,5:6]
     roughness_map = out_ts[:,6:7]
     env_scope_mask = out_ts[:,7:8]
+    attenuation_map = out_ts[:,8:9] # [K,1,H,W]
 
     image_alpha = rendered_image[:,3:4, :, :]
     image_alpha_compose = 1 - image_alpha[1]
@@ -220,6 +221,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
         "alpha_map" : alpha_map,
         "image_alpha" : image_alpha,
         "env_scope_mask" : env_scope_mask,
+        "attenuation_map" : attenuation_map,
         }
     
     return out

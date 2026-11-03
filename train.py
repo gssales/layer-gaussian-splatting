@@ -170,6 +170,16 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         else:
             Ll1depth = 0
 
+        if viewpoint_cam.mask is not None:
+            attenuation = render_pkg["opacity_attenuation"]
+            mask = viewpoint_cam.mask
+            ## inside mask should be near 0
+            attenuation_inside = attenuation[mask == 0].mean()
+            ## outside mask shoulde be > 0
+            attenuation_outside = attenuation[mask == 1].mean()
+            attenuation_loss = attenuation_inside + (1.0 - attenuation_outside)
+            loss += opt.lambda_attenuation * attenuation_loss
+
         env_scope_mask = render_pkg["env_scope_mask"] if opt.env_scope_radius > 0 else None
          # regularization
         if opt.lambda_normal > 0:
@@ -366,9 +376,11 @@ def progress_report(iteration, scene : Scene, renderFunc, renderArgs):
 
         alpha_map = render_pkg["alpha_map"]
         image_alpha = render_pkg["image_alpha"]
+        attenuation_map = render_pkg["attenuation_map"].clamp(0.0, 1.0)
         os.makedirs(os.path.join(alpha_path, f"view_{vind}"), exist_ok=True)
         torchvision.utils.save_image(alpha_map, os.path.join(alpha_path, f"view_{vind}", f"iter_{iteration}_alpha_map.png"))
         torchvision.utils.save_image(image_alpha, os.path.join(alpha_path, f"view_{vind}", f"iter_{iteration}_image_alpha.png"))
+        torchvision.utils.save_image(attenuation_map, os.path.join(alpha_path, f"view_{vind}", f"iter_{iteration}_attenuation_map.png"))
 
         alpha_compose = 1 - alpha_map[1]
         depth = render_pkg["depth"]

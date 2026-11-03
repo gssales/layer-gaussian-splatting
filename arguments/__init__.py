@@ -55,6 +55,7 @@ class ModelParams(ParamGroup):
         self._model_path = ""
         self._images = "images"
         self._depths = ""
+        self.masks = ""
         self._resolution = -1
         self._white_background = False
         self.cubemap_resol = 128
@@ -119,6 +120,8 @@ class OptimizationParams(ParamGroup):
         self.color_sabotage_until_iter = 24_000
         self.no_color_prop = True
         self.no_normal_prop = True
+
+        self.lambda_attenuation = 0.0
         
         self.env_scope_center = [0.,0.,0.]
         self.env_scope_radius = 0.0

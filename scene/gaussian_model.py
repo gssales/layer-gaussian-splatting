@@ -227,7 +227,7 @@ class GaussianModel:
         features[:, :3, 0 ] = fused_color
         features[:, 3:, 1:] = 0.0
 
-        opacity_attenuation = torch.ones((fused_point_cloud.shape[0], 1, (self.max_sh_degree + 1) ** 2 - 1), dtype=torch.float, device="cuda") * 1
+        opacity_attenuation = torch.ones((fused_point_cloud.shape[0], 1, (self.max_sh_degree + 1) ** 2 - 1), dtype=torch.float, device="cuda") * 1e-3
 
         print("Number of points at initialisation : ", fused_point_cloud.shape[0])
 
