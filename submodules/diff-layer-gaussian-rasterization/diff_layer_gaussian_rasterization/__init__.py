@@ -82,6 +82,7 @@ class _RasterizeGaussians(torch.autograd.Function):
             raster_settings.image_width,
             sh,
             raster_settings.sh_degree,
+            raster_settings.opac_sh_degree,
             raster_settings.campos,
             raster_settings.prefiltered,
             raster_settings.antialiasing,
@@ -126,6 +127,7 @@ class _RasterizeGaussians(torch.autograd.Function):
                 grad_out_ts,
                 sh, 
                 raster_settings.sh_degree, 
+                raster_settings.opac_sh_degree, 
                 raster_settings.campos,
                 geomBuffer,
                 num_rendered,
@@ -163,6 +165,7 @@ class GaussianRasterizationSettings(NamedTuple):
     viewmatrix : torch.Tensor
     projmatrix : torch.Tensor
     sh_degree : int
+    opac_sh_degree : int
     campos : torch.Tensor
     prefiltered : bool
     debug : bool

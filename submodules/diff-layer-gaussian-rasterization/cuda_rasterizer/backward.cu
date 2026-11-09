@@ -453,7 +453,7 @@ __device__ void computeCov3D(int idx, const glm::vec3 scale, float mod, const gl
 // (those are handled by a previous kernel call)
 template<int C>
 __global__ void preprocessCUDA(
-	int P, int D, int M,
+	int P, int D, int sh_D, int M,
 	const float3* means,
 	const int* radii,
 	const float* shs,
@@ -504,7 +504,7 @@ __global__ void preprocessCUDA(
 		computeColorFromSH(idx, D, M, (glm::vec3*)means, *campos, shs, clamped, (glm::vec3*)dL_dcolor, (glm::vec3*)dL_dmeans, (glm::vec3*)dL_dsh);
 
 	if (opacity_attenuation_shs)
-		computeAttenuationFromSHBackward(idx, D, M-1, (glm::vec3*)means, *campos,
+		computeAttenuationFromSHBackward(idx, sh_D, M-1, (glm::vec3*)means, *campos,
 			opacity_attenuation_shs, dL_dopacity_attenuation, dL_dmeans, dL_dopacity_attenuation_shs);
 
 	// Compute gradient updates due to computing covariance from scale/rotation
@@ -783,7 +783,7 @@ renderCUDA(
 }
 
 void BACKWARD::preprocess(
-	int P, int D, int M,
+	int P, int D, int sh_D, int M,
 	const float3* means3D,
 	const int* radii,
 	const float* shs,
@@ -840,7 +840,7 @@ void BACKWARD::preprocess(
 	// propagate color gradients to SH (if desireD), propagate 3D covariance
 	// matrix gradients to scale and rotation.
 	preprocessCUDA<NUM_CHANNELS> << < (P + 255) / 256, 256 >> > (
-		P, D, M,
+		P, D, sh_D, M,
 		(float3*)means3D,
 		radii,
 		shs,

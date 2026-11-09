@@ -110,6 +110,9 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         # Every 1000 its we increase the levels of SH up to a maximum degree
         if iteration > opt.feature_rest_from_iter and iteration % 1000 == 0:
             gaussians.oneupSHdegree()
+            
+        if iteration > (opt.feature_rest_from_iter + opt.opac_attenuation_from_iter) and iteration % 1000 == 0:
+            gaussians.oneupSHopacAttenuationdegree()
 
         # Pick a random Camera
         if not viewpoint_stack:
@@ -171,7 +174,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         else:
             Ll1depth = 0
 
-        if viewpoint_cam.mask is not None and gaussians.active_sh_degree > 0:
+        if viewpoint_cam.mask is not None and gaussians.active_sh_opac_attenuation_degree > 0:
             attenuation = render_pkg["attenuation_map"] # [2,1,H,W]
             mask = viewpoint_cam.mask.cuda() # [1,H,W]
             mask = (mask > 0).unsqueeze(0).repeat(2, 1, 1, 1) # [2,1,H,W]

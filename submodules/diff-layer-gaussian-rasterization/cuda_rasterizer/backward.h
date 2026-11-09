@@ -46,7 +46,7 @@ namespace BACKWARD
 		float* dL_dinput_ts);
 
 	void preprocess(
-		int P, int D, int M,
+		int P, int D, int sh_D, int M,
 		const float3* means,
 		const int* radii,
 		const float* shs,

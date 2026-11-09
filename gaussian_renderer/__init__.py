@@ -69,6 +69,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
         viewmatrix=viewpoint_camera.world_view_transform,
         projmatrix=viewpoint_camera.full_proj_transform,
         sh_degree=pc.active_sh_degree,
+        opac_sh_degree=pc.active_sh_opac_attenuation_degree,
         campos=viewpoint_camera.camera_center,
         prefiltered=False,
         debug=pipe.debug,
@@ -169,7 +170,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
     specular_map = out_ts[:,5:6]
     roughness_map = out_ts[:,6:7]
     env_scope_mask = out_ts[:,7:8]
-    attenuation_map = out_ts[:,8:9] # [K,1,H,W]
+    attenuation_map = -out_ts[:,8:9] # [K,1,H,W]
 
     image_alpha = rendered_image[:,3:4, :, :]
     image_alpha_compose = 1 - image_alpha[1]

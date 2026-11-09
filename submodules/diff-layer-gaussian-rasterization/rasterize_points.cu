@@ -52,6 +52,7 @@ RasterizeGaussiansCUDA(
 	const int image_width,
 	const torch::Tensor& sh,
 	const int degree,
+	const int opac_sh_degree,
 	const torch::Tensor& campos,
 	const bool prefiltered,
 	const bool antialiasing,
@@ -97,7 +98,7 @@ RasterizeGaussiansCUDA(
 			geomFunc,
 			binningFunc,
 			imgFunc,
-			P, degree, M,
+			P, degree, opac_sh_degree, M,
 			background.contiguous().data<float>(),
 			W, H,
 			means3D.contiguous().data<float>(),
@@ -149,6 +150,7 @@ RasterizeGaussiansBackwardCUDA(
 	const torch::Tensor& dL_dout_ts,
 	const torch::Tensor& sh,
 	const int degree,
+	const int opac_sh_degree,
 	const torch::Tensor& campos,
 	const torch::Tensor& geomBuffer,
 	const int R,
@@ -194,7 +196,7 @@ RasterizeGaussiansBackwardCUDA(
 
 	if(P != 0)
 	{	
-		CudaRasterizer::Rasterizer::backward(P, degree, M, R,
+		CudaRasterizer::Rasterizer::backward(P, degree, opac_sh_degree, M, R,
 			background.contiguous().data<float>(),
 			W, H, 
 			means3D.contiguous().data<float>(),

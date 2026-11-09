@@ -196,7 +196,7 @@ __device__ void computeCov3D(const glm::vec3 scale, float mod, const glm::vec4 r
 
 // Perform initial steps for each Gaussian prior to rasterization.
 template<int C>
-__global__ void preprocessCUDA(int P, int D, int M,
+__global__ void preprocessCUDA(int P, int D, int sh_D, int M,
 	const float* orig_points,
 	const glm::vec3* scales,
 	const float scale_modifier,
@@ -312,7 +312,7 @@ __global__ void preprocessCUDA(int P, int D, int M,
 		rgb[idx * C + 2] = result.z;
 		rgb[idx * C + 3] = 1.0f;
 	}
-	opacity_attenuation[idx] = computeAttenuationFromSH(idx, D, M-1, (glm::vec3*)orig_points, *cam_pos, opacity_attenuation_shs);
+	opacity_attenuation[idx] = computeAttenuationFromSH(idx, sh_D, M-1, (glm::vec3*)orig_points, *cam_pos, opacity_attenuation_shs);
 
 	// Store some useful helper data for the next steps.
 	depths[idx] = p_view.z;
@@ -560,7 +560,7 @@ void FORWARD::render(
 		);
 }
 
-void FORWARD::preprocess(int P, int D, int M,
+void FORWARD::preprocess(int P, int D, int sh_D, int M,
 	const float* means3D,
 	const glm::vec3* scales,
 	const float scale_modifier,
@@ -591,7 +591,7 @@ void FORWARD::preprocess(int P, int D, int M,
 	bool antialiasing)
 {
 	preprocessCUDA<NUM_CHANNELS> << <(P + 255) / 256, 256 >> > (
-		P, D, M,
+		P, D, sh_D, M,
 		means3D,
 		scales,
 		scale_modifier,

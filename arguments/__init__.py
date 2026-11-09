@@ -111,6 +111,7 @@ class OptimizationParams(ParamGroup):
         self.init_specular = 1e-2
         self.refl_from_iter = 999999 #500
         self.feature_rest_from_iter = 0 #7_000
+        self.opac_attenuation_from_iter = 7_000
         self.opac_lr0_interval = 200
         self.densification_interval_when_prop = 500
         self.longer_prop_iter = 0

@@ -57,6 +57,7 @@ class GaussianModel:
 
     def __init__(self, sh_degree, init_specular=0.01, init_cubemap_resol=128, optimizer_type="default"):
         self.active_sh_degree = 0
+        self.active_sh_opac_attenuation_degree = 0
         self.optimizer_type = optimizer_type
         self.max_sh_degree = sh_degree  
         self._xyz = torch.empty(0)
@@ -218,6 +219,10 @@ class GaussianModel:
     def oneupSHdegree(self):
         if self.active_sh_degree < self.max_sh_degree:
             self.active_sh_degree += 1
+            
+    def oneupSHopacAttenuationdegree(self):
+        if self.active_sh_opac_attenuation_degree < self.max_sh_degree:
+            self.active_sh_opac_attenuation_degree += 1
 
     def create_from_pcd(self, pcd : BasicPointCloud, cam_infos : int, spatial_lr_scale : float, initial_roughness = 0.9):
         self.spatial_lr_scale = spatial_lr_scale
