@@ -82,6 +82,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
     viewpoint_indices = list(range(len(viewpoint_stack)))
     ema_loss_for_log = 0.0
     ema_Ll1depth_for_log = 0.0
+    ema_attenuation_for_log = 0.0
     ema_normal_for_log = 0.0
 
     progress_bar = tqdm(range(first_iter, opt.iterations), desc="Training progress")
@@ -170,14 +171,14 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         else:
             Ll1depth = 0
 
-        if viewpoint_cam.mask is not None:
+        if viewpoint_cam.mask is not None and gaussians.active_sh_degree > 0:
             attenuation = render_pkg["attenuation_map"] # [2,1,H,W]
             mask = viewpoint_cam.mask.cuda() # [1,H,W]
-            mask = mask.unsqueeze(0).repeat(2, 1, 1, 1) # [2,1,H,W]
+            mask = (mask > 0).unsqueeze(0).repeat(2, 1, 1, 1) # [2,1,H,W]
             ## inside mask should be near 0
-            attenuation_inside = attenuation[mask == 0].mean()
+            attenuation_inside = attenuation[mask].mean()
             ## outside mask shoulde be > 0
-            attenuation_outside = attenuation[mask == 1].mean()
+            attenuation_outside = attenuation[~mask].mean()
             attenuation_loss = opt.lambda_attenuation * (attenuation_inside + (1.0 - attenuation_outside))
             loss += attenuation_loss
         else:
@@ -227,6 +228,12 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
             if iteration % 1000 == 0:
                 progress_report(iteration, scene, render, render_params)
+                opacity_attn = gaussians.get_opacity_attenuation
+                print(f"[ITER {iteration}] Opacity attenuation stats: min {opacity_attn.min().item():.4f}, max {opacity_attn.max().item():.4f}, mean {opacity_attn.mean().item():.4f}")
+                attenuation = render_pkg["attenuation_map"]
+                print(f"[ITER {iteration}] Attenuation map stats: min {attenuation.min().item():.4f}, max {attenuation.max().item():.4f}, mean {attenuation.mean().item():.4f}")
+                alpha_map = render_pkg["alpha_map"]
+                print(f"[ITER {iteration}] Attenuation map stats: min {alpha_map.min().item():.4f}, max {alpha_map.max().item():.4f}, mean {alpha_map.mean().item():.4f}")
 
             # Densification
             if iteration < densify_until_iteration:

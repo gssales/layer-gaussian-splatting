@@ -428,7 +428,7 @@ renderCUDA(
 			float2 xy = collected_xy[j];
 			float2 d = { xy.x - pixf.x, xy.y - pixf.y };
 			float4 con_o = collected_conic_opacity[j];
-			float opacity_attenuation = -collected_opac_attenuation[j];
+			float opacity_attenuation = exp(-collected_opac_attenuation[j]);
 			float power = -0.5f * (con_o.x * d.x * d.x + con_o.z * d.y * d.y) - con_o.y * d.x * d.y;
 			if (power > 0.0f)
 				continue;
@@ -438,11 +438,11 @@ renderCUDA(
 			// and its exponential falloff from mean.
 			// Avoid numerical instabilities (see paper appendix). 
 			float alpha = min(0.99f, con_o.w * exp(power));
-			float sh_alpha = min(0.99f, con_o.w * exp(opacity_attenuation) * exp(power));
-			if (alpha < 1.0f / 255.0f)
+			float sh_alpha = min(0.99f, con_o.w * opacity_attenuation * exp(power));
+			if (sh_alpha < 1.0f / 255.0f)
 				continue;
-			float test_T = T * (1 - alpha);
-			if (test_T < 0.0001f)
+			float test_T_sh = T_sh * (1 - sh_alpha);
+			if (test_T_sh < 0.0001f)
 			{
 				done = true;
 				continue;
@@ -467,7 +467,7 @@ renderCUDA(
 					n_contrib[layer * H * W + pix_id] = contributor-1;
 
 					T = 1.0f;
-					test_T = 1 - alpha;
+					test_T_sh = 1 - sh_alpha;;
 					T_sh = 1.0f;
 				}
 			}
@@ -476,8 +476,11 @@ renderCUDA(
 			for (int ch = 0; ch < CHANNELS; ch++) // Assuming 3 channels for RGB
 				C[ch] += features[collected_id[j] * CHANNELS + ch] * sh_alpha * T_sh;
 
-			for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
+			for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++) {
+				if (ch == ATTENUATION_OFFSET)
+       		continue;
 				out_data[ch] += input_ts[collected_id[j] * NUM_CHANNELS_INPUT_DATA + ch] * alpha * T;
+			}
 			out_data[ATTENUATION_OFFSET] += opacity_attenuation * sh_alpha * T_sh;
 
 			if (layer == 0)
@@ -487,8 +490,8 @@ renderCUDA(
 			max_depth = max(max_depth, depth_between);
 			last_depth = depths[collected_id[j]];
 
-			T = test_T;
-			T_sh = T_sh * (1 - sh_alpha);
+			T = T * (1 - alpha);
+			T_sh = test_T_sh;
 
 			// Keep track of last range entry to update this
 			// pixel.
@@ -509,7 +512,7 @@ renderCUDA(
 		final_T[H * W + pix_id] = T_sh;
 		n_contrib[pix_id] = last_contributor;
 		for (int ch = 0; ch < CHANNELS; ch++) // Assuming 3 channels for RGB
-			out_color[ch * H * W + pix_id] = C[ch] + T * bg_color[ch];
+			out_color[ch * H * W + pix_id] = C[ch] + T_sh * bg_color[ch];
 
 		for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
 			out_ts[ch * H * W + pix_id] = out_data[ch];

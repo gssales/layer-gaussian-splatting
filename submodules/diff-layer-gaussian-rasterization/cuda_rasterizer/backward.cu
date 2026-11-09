@@ -679,7 +679,7 @@ renderCUDA(
 			const float attenuation_factor = expf(-opacity_attenuation);
 			const float attenuated_alpha = con_o.w * attenuation_factor;
 			const float sh_alpha = min(0.99f, attenuated_alpha * G);
-			if (alpha < 1.0f / 255.0f)
+			if (sh_alpha < 1.0f / 255.0f)
 				continue;
 
 			T = T / (1.f - alpha);
@@ -720,8 +720,10 @@ renderCUDA(
 			atomicAdd(&(dL_dinvdepths[global_id]), dchannel_dcolor * dL_invdepth);
 			}
 
-			for (int i = 0; i < NUM_CHANNELS_INPUT_DATA-1; i++)
+			for (int i = 0; i < NUM_CHANNELS_INPUT_DATA; i++)
 			{
+				if (i == ATTENUATION_OFFSET)
+       		continue;
 				const float input_item = collected_input_ts[i * BLOCK_SIZE + j];
 				accum_input_ts_rec[layer * NUM_CHANNELS_INPUT_DATA + i] = last_alpha * last_input_item[i] + (1.f - last_alpha) * accum_input_ts_rec[layer * NUM_CHANNELS_INPUT_DATA + i];
 				last_input_item[i] = input_item;
@@ -729,11 +731,11 @@ renderCUDA(
 				atomicAdd(&(dL_dinput_ts[global_id * NUM_CHANNELS_INPUT_DATA + i]), dchannel_dcolor * dL_dinput_item[layer * NUM_CHANNELS_INPUT_DATA + i]);
 			}
 			{
-				const float input_item = collected_input_ts[ATTENUATION_OFFSET * BLOCK_SIZE + j];
+				const float input_item = attenuation_factor;
 				accum_input_ts_rec[layer * NUM_CHANNELS_INPUT_DATA + ATTENUATION_OFFSET] = last_sh_alpha * last_input_item[ATTENUATION_OFFSET] + (1.f - last_sh_alpha) * accum_input_ts_rec[layer * NUM_CHANNELS_INPUT_DATA + ATTENUATION_OFFSET];
 				last_input_item[ATTENUATION_OFFSET] = input_item;
 				dL_dsh_alpha += (input_item - accum_input_ts_rec[layer * NUM_CHANNELS_INPUT_DATA + ATTENUATION_OFFSET]) * dL_dinput_item[layer * NUM_CHANNELS_INPUT_DATA + ATTENUATION_OFFSET];
-				atomicAdd(&(dL_dopacity_attenuation[global_id]), sh_alpha * T_sh * dL_dinput_item[layer * NUM_CHANNELS_INPUT_DATA + ATTENUATION_OFFSET]);
+				atomicAdd(&(dL_dopacity_attenuation[global_id]), -attenuation_factor * sh_alpha * T_sh * dL_dinput_item[layer * NUM_CHANNELS_INPUT_DATA + ATTENUATION_OFFSET]);
 			}
 
 			dL_dalpha *= T;
@@ -747,7 +749,7 @@ renderCUDA(
 			float bg_dot_dpixel = 0;
 			for (int i = 0; i < C; i++)
 				bg_dot_dpixel += bg_color[i] * dL_dpixel[i];
-			dL_dalpha += (-T_final / (1.f - alpha)) * bg_dot_dpixel;
+			dL_dsh_alpha += (-T_final_sh / (1.f - sh_alpha)) * bg_dot_dpixel;
 
 
 			// Helpful reusable temporary variables
