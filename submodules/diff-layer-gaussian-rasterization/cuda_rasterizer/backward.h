@@ -35,15 +35,14 @@ namespace BACKWARD
 		const float* final_Ts,
 		const uint32_t* n_contrib,
 		const float* dL_dpixels,
-		const float* dL_invdepths,
 		const float* dL_dout_ts,
 		float3* dL_dmean2D,
 		float4* dL_dconic2D,
 		float* dL_dopacity,
 		float* dL_dopacity_attenuation,
 		float* dL_dcolors,
-		float* dL_dinvdepths,
-		float* dL_dinput_ts);
+		float* dL_dinput_ts,
+		float* dL_dG2);
 
 	void preprocess(
 		int P, int D, int sh_D, int M,
@@ -65,7 +64,6 @@ namespace BACKWARD
 		const glm::vec3* campos,
 		const float3* dL_dmean2D,
 		const float* dL_dconics,
-		const float* dL_dinvdepth,
 		float* dL_dopacity,
 		const float* dL_dopacity_attenuation,
 		float* dL_dopacity_attenuation_shs,

@@ -343,7 +343,6 @@ renderCUDA(
 	const float* __restrict__ bg_color,
 	float* __restrict__ out_color,
 	const float* __restrict__ depths,
-	float* __restrict__ invdepth,
 	float* __restrict__ depth_stats,
 	float* __restrict__ out_ts)
 {
@@ -380,7 +379,6 @@ renderCUDA(
 	uint32_t last_contributor = 0;
 	float C[CHANNELS] = { 0 };
 	float out_data[NUM_CHANNELS_INPUT_DATA] = { 0 };
-	float expected_invdepth = 0.0f;
 
 	float depth_between = 0.0f;
 	float max_depth = 0.0f;
@@ -483,9 +481,6 @@ renderCUDA(
 			}
 			out_data[ATTENUATION_OFFSET] += opacity_attenuation * sh_alpha * T_sh;
 
-			if (layer == 0)
-				expected_invdepth += (1 / depths[collected_id[j]]) * alpha * T;
-
 			avg_depth += depth_between;
 			max_depth = max(max_depth, depth_between);
 			last_depth = depths[collected_id[j]];
@@ -516,8 +511,6 @@ renderCUDA(
 
 		for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
 			out_ts[ch * H * W + pix_id] = out_data[ch];
-
-		invdepth[pix_id] = expected_invdepth;// 1. / (expected_depth + T * 1e3);
 	}
 }
 
@@ -536,7 +529,6 @@ void FORWARD::render(
 	const float* bg_color,
 	float* out_color,
 	float* depths,
-	float* depth,
 	float* depth_stats,
 	float* out_ts)
 {
@@ -554,7 +546,6 @@ void FORWARD::render(
 		bg_color,
 		out_color,
 		depths, 
-		depth,
 		depth_stats,
 		out_ts
 		);

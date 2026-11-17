@@ -138,7 +138,7 @@ class Camera(nn.Module):
         return rays_d.reshape(H, W, 3)
         
 class MiniCam:
-    def __init__(self, width, height, fovy, fovx, znear, zfar, world_view_transform, full_proj_transform):
+    def __init__(self, width, height, fovy, fovx, znear, zfar, world_view_transform, full_proj_transform, K=None):
         self.image_width = width
         self.image_height = height    
         self.FoVy = fovy
@@ -149,4 +149,35 @@ class MiniCam:
         self.full_proj_transform = full_proj_transform
         view_inv = torch.inverse(self.world_view_transform)
         self.camera_center = view_inv[3][:3]
+        self.R = torch.transpose(view_inv[:3,:3], 0, 1)
+        self.T = view_inv[3][:3]
+        self.K = K
+        self.depth_reliable = False
+
+    
+    def get_camera_rays(self):
+        R = self.R.T # NOTE!!! the R rot matrix is transposed save in 3DGS
+        
+        H, W = self.image_height, self.image_width
+        device = self.world_view_transform.device
+        dtype = self.world_view_transform.dtype
+        K = torch.as_tensor(
+            self.K, device=device, dtype=dtype
+        ).clone()
+
+        i, j = torch.meshgrid(
+            torch.arange(W, device=device, dtype=dtype),
+            torch.arange(H, device=device, dtype=dtype),
+            indexing="xy",
+        )
+
+        xy1 = torch.stack([i, j, torch.ones_like(i)], dim=-1)
+        pixels_camera = xy1 @ torch.linalg.inv(K).T
+
+        T = torch.as_tensor(self.T, device=device, dtype=dtype)
+        rays_o = (-R.T @ T.unsqueeze(-1)).flatten()
+        pixel_world = (pixels_camera - T[None, None]).reshape(-1, 3) @ R
+        rays_d = pixel_world - rays_o[None]
+        rays_d = torch.nn.functional.normalize(rays_d, dim=-1)
+        return rays_d.reshape(H, W, 3)
 

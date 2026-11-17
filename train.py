@@ -18,10 +18,10 @@ from utils.loss_utils import l1_loss, ssim
 from gaussian_renderer import render, network_gui
 import sys
 from scene import Scene, GaussianModel
-from utils.general_utils import safe_state, get_expon_lr_func, plot_colormap
+from utils.general_utils import get_pruning_rate_func, safe_state, get_expon_lr_func, plot_colormap
 import uuid
 from tqdm import tqdm
-from utils.image_utils import psnr
+from utils.image_utils import psnr, render_net_image
 from argparse import ArgumentParser, Namespace
 from arguments import ModelParams, PipelineParams, OptimizationParams
 try:
@@ -41,6 +41,125 @@ try:
     SPARSE_ADAM_AVAILABLE = True
 except:
     SPARSE_ADAM_AVAILABLE = False
+
+view_render_options = ['Render', 'Base Layers', 'Alpha', 'SH Alpha', 'Normal', 'Depth']
+max_layers = 2
+def network_viewer(dataset, opt, iteration, gaussians, pipe, bg, outside_mask):
+    if network_gui.conn == None:
+        network_gui.try_connect(view_render_options, max_layers)
+    while network_gui.conn != None:
+        try:
+            net_image_bytes = None
+            custom_cam, do_training, keep_alive, scaling_modifer, render_mode, layer = network_gui.receive_monitor()
+            if custom_cam != None:
+                render_pkg = render(custom_cam, gaussians, pipe, bg, scaling_modifier=scaling_modifer, 
+                        use_trained_exp=dataset.train_test_exp, 
+                        separate_sh=SPARSE_ADAM_AVAILABLE, 
+                        reflection_training=iteration > opt.refl_from_iter, 
+                        use_brdf=False, 
+                        normal_regularization=opt.lambda_normal > 0,
+                        scope_mask=outside_mask)
+                net_image = render_net_image(render_pkg, view_render_options, render_mode, max_layers, layer)
+                net_image_bytes = memoryview((torch.clamp(net_image, min=0, max=1.0) * 255).byte().permute(1, 2, 0).contiguous().cpu().numpy())
+            metrics_dict = {
+                "#": gaussians.get_opacity.shape[0],
+                "it": iteration
+                # Add more metrics as needed
+            }
+            network_gui.send(net_image_bytes, dataset.source_path, metrics_dict)
+            if do_training and ((iteration < int(opt.iterations)) or not keep_alive):
+                break
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            print(f"Viewer communication failed: {e}")
+
+            if network_gui.conn is not None:
+                network_gui.conn.close()
+                network_gui.conn = None
+
+def reconstruction_detection(scene, gaussians, pipe, background, refl_training):
+    with torch.enable_grad():
+        pbar = tqdm(
+            total=len(scene.getTrainCameras()),
+            desc='Computing Reconstruction Loss')
+        total_loss = 0
+        for view in scene.getTrainCameras():
+            image = render(view, gaussians, pipe, background,
+                    reflection_training=refl_training,
+                    use_brdf=False)["render"]
+            loss = l1_loss(view.original_image.cuda(), image)
+            total_loss += loss.item()
+            pbar.update(1)
+        pbar.close()
+    return total_loss / len(scene.getTrainCameras())
+
+def prune(scene, gaussians, pipe, background, prune_ratio, refl_training, iteration):
+    iter_start = torch.cuda.Event(enable_timing = True)
+    iter_end = torch.cuda.Event(enable_timing = True)
+    torch.cuda.reset_peak_memory_stats()
+
+    iter_start.record()
+
+    with torch.enable_grad():
+        pbar = tqdm(
+            total=len(scene.getTrainCameras()),
+            desc='Computing Pruning Scores')
+        scores = torch.zeros_like(gaussians.get_opacity)
+        for view in scene.getTrainCameras():
+            render_pkg = render(view, gaussians, pipe, background,
+                reflection_training=refl_training,
+                use_brdf=False)
+            image, img_scores = render_pkg["render"], render_pkg["scores"]
+            gt_image = view.original_image.cuda()
+
+            # Build a detached band-pass detail map for the rasterizer's
+            # squared per-Gaussian importance gradient.
+            with torch.no_grad():
+                luma = (
+                    image[:3].detach()
+                    * image.new_tensor([0.299, 0.587, 0.114]).view(3, 1, 1)
+                ).sum(0)
+                luma -= luma.mean()
+                height, width = luma.shape
+                spectrum = torch.fft.rfft2(luma, norm="ortho")
+                fy = torch.fft.fftfreq(height, device=image.device)
+                fx = torch.fft.rfftfreq(width, device=image.device)
+                wy, wx = torch.meshgrid(fy, fx, indexing="ij")
+                radius = torch.sqrt(wx.square() + wy.square())
+                radius /= radius.max().clamp_min(1e-8)
+                bandpass = (
+                    ((radius - 0.04) / 0.08).clamp(0.0, 1.0)
+                    * ((0.45 - radius) / 0.15).clamp(0.0, 1.0)
+                )
+                detail = torch.fft.irfft2(
+                    spectrum * bandpass, s=(height, width), norm="ortho"
+                ).abs()
+                weight = (detail / detail.mean().clamp_min(1e-8)).clamp(0.0, 3.0)
+            
+            (image.sum() + 0.10 * (image * weight.unsqueeze(0)).sum()).backward()
+            scores += img_scores.grad
+
+            pbar.update(1)
+        pbar.close()
+
+    pruned = gaussians.prune_gaussians(prune_ratio, scores)
+    print(f"\n[ITER {iteration}] Pruned {pruned.item():.4f} Gaussians")
+
+    iter_end.record()
+    iter_end.synchronize()
+
+    # Track peak memory usage (in bytes) and convert to MB
+    peak_memory_allocated = torch.cuda.max_memory_allocated() / (1024 ** 2)
+    peak_memory_reserved = torch.cuda.max_memory_reserved() / (1024 ** 2)
+    time_ms = iter_start.elapsed_time(iter_end)
+    time_min = time_ms / 60_000
+
+    return {
+        "peak_memory_allocated" : peak_memory_allocated,
+        "peak_memory_reserved" : peak_memory_reserved,
+        "time_min" : time_min
+    }
 
 def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoint_iterations, checkpoint, debug_from):
 
@@ -88,20 +207,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
     progress_bar = tqdm(range(first_iter, opt.iterations), desc="Training progress")
     first_iter += 1
     for iteration in range(first_iter, opt.iterations + 1):
-        if network_gui.conn == None:
-            network_gui.try_connect()
-        while network_gui.conn != None:
-            try:
-                net_image_bytes = None
-                custom_cam, do_training, pipe.convert_SHs_python, pipe.compute_cov3D_python, keep_alive, scaling_modifer = network_gui.receive()
-                if custom_cam != None:
-                    net_image = render(custom_cam, gaussians, pipe, background, scaling_modifier=scaling_modifer, use_trained_exp=dataset.train_test_exp, separate_sh=SPARSE_ADAM_AVAILABLE)["render"]
-                    net_image_bytes = memoryview((torch.clamp(net_image, min=0, max=1.0) * 255).byte().permute(1, 2, 0).contiguous().cpu().numpy())
-                network_gui.send(net_image_bytes, dataset.source_path)
-                if do_training and ((iteration < int(opt.iterations)) or not keep_alive):
-                    break
-            except Exception as e:
-                network_gui.conn = None
+        network_viewer(dataset, opt, iteration, gaussians, pipe, background, get_outside_msk())
 
         iter_start.record()
 
@@ -130,12 +236,12 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
         render_pkg = render(viewpoint_cam, gaussians, pipe, bg, 
                             use_trained_exp=dataset.train_test_exp, 
-                            separate_sh=SPARSE_ADAM_AVAILABLE, 
                             reflection_training=iteration > opt.refl_from_iter, 
                             use_brdf=False, 
                             normal_regularization=opt.lambda_normal > 0,
                             scope_mask=get_outside_msk())
         image, viewspace_point_tensor, visibility_filter, radii = render_pkg["render"], render_pkg["viewspace_points"], render_pkg["visibility_filter"], render_pkg["radii"]
+        image = render_pkg["render"]
 
         if viewpoint_cam.alpha_mask is not None:
             alpha_mask = viewpoint_cam.alpha_mask.cuda()
@@ -232,11 +338,11 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             if iteration % 1000 == 0:
                 progress_report(iteration, scene, render, render_params)
                 opacity_attn = gaussians.get_opacity_attenuation
-                print(f"[ITER {iteration}] Opacity attenuation stats: min {opacity_attn.min().item():.4f}, max {opacity_attn.max().item():.4f}, mean {opacity_attn.mean().item():.4f}")
+                print(f"\n[ITER {iteration}] Opacity attenuation stats: min {opacity_attn.min().item():.4f}, max {opacity_attn.max().item():.4f}, mean {opacity_attn.mean().item():.4f}")
                 attenuation = render_pkg["attenuation_map"]
                 print(f"[ITER {iteration}] Attenuation map stats: min {attenuation.min().item():.4f}, max {attenuation.max().item():.4f}, mean {attenuation.mean().item():.4f}")
                 alpha_map = render_pkg["alpha_map"]
-                print(f"[ITER {iteration}] Attenuation map stats: min {alpha_map.min().item():.4f}, max {alpha_map.max().item():.4f}, mean {alpha_map.mean().item():.4f}")
+                print(f"[ITER {iteration}] Alpha map stats: min {alpha_map.min().item():.4f}, max {alpha_map.max().item():.4f}, mean {alpha_map.mean().item():.4f}")
 
             # Densification
             if iteration < densify_until_iteration:
@@ -251,8 +357,37 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
                 if iteration > opt.densify_from_iter and iteration % densification_interval == 0:
                     size_threshold = 20 if iteration > opt.opacity_reset_interval else None
-                    # size_threshold = None
-                    gaussians.densify_and_prune(opt.densify_grad_threshold, 0.005, scene.cameras_mean, scene.cameras_extent, size_threshold, radii)
+                    gaussians.densify_and_prune(opt.densify_grad_threshold, 0., scene.cameras_mean, scene.cameras_extent, size_threshold, radii)
+
+                if (iteration >= opt.prune_from_iter) and \
+                    (iteration < opt.prune_until_iter) and \
+                    (iteration % opt.prune_interval == 0):
+
+                    if iteration == opt.prune_from_iter:
+                        pruning_rate_func = get_pruning_rate_func(
+                            n_gaussians_init=gaussians.get_xyz.shape[0],
+                            target_ratio=0.1,
+                            max_rounds=(opt.prune_until_iter - opt.prune_from_iter)//opt.prune_interval,
+                        )
+                        n_pruning_rounds = 0
+                        iteration_no_prune = 0
+                        last_avg_view_loss = 1.0
+
+                    pruning_rate = pruning_rate_func(
+                        round_idx=n_pruning_rounds,
+                        n_gaussians=gaussians.get_xyz.shape[0],
+                    )
+                    if pruning_rate > 0:
+                        avg_view_loss = reconstruction_detection(scene, gaussians, pipe, background, iteration > opt.refl_from_iter)
+                        print("\n[loss_stamp {}],[per_view_loss {}]".format(last_avg_view_loss, avg_view_loss))
+                        if avg_view_loss < 0.99 * last_avg_view_loss or iteration_no_prune >= opt.prune_interval_maximum:
+                            prune(scene, gaussians, pipe, background, pruning_rate,
+                                iteration > opt.refl_from_iter, iteration)
+                            iteration_no_prune = 0
+                            n_pruning_rounds += 1
+                            last_avg_view_loss = avg_view_loss
+                        else:
+                            iteration_no_prune += opt.prune_interval
 
                 if not opt.no_normal_prop:
                     opacity_reset_0 = False
@@ -293,6 +428,14 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                         color_mask = torch.logical_or(color_mask, outside_msk)
                     gaussians.dist_color(exclusive_msk=color_mask)
 
+                if (iteration-500) % 1000 == 0 and ((opt.feature_rest_from_iter + opt.opac_attenuation_from_iter) < iteration <= color_sabotage_until_iter):
+                    opac_att = gaussians.get_opacity_attenuation # [P, 15, 1]
+                    att_mask = (opac_att.abs() > 1e-3).any(dim=(1, 2))
+                    outside_msk = get_outside_msk() # [P]
+                    if outside_msk is not None:
+                        print(outside_msk.shape, att_mask.shape)
+                        att_mask = torch.logical_or(att_mask, outside_msk)
+                    gaussians.dist_color(exclusive_msk=att_mask)
 
             # Optimizer step
             if iteration < opt.iterations:
@@ -309,6 +452,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             if (iteration in checkpoint_iterations):
                 print("\n[ITER {}] Saving Checkpoint".format(iteration))
                 torch.save((gaussians.capture(), iteration), scene.model_path + "/chkpnt" + str(iteration) + ".pth")
+
 
 def prepare_output_and_logger(args):    
     if not args.model_path:

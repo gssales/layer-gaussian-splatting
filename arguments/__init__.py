@@ -119,10 +119,16 @@ class OptimizationParams(ParamGroup):
         self.normal_prop_until_iter = 24_000
         self.color_sabotage_interval = 1000
         self.color_sabotage_until_iter = 24_000
-        self.no_color_prop = True
-        self.no_normal_prop = True
+        self.no_color_prop = False
+        self.no_normal_prop = False
 
         self.lambda_attenuation = 0.0
+
+        # pruning parameters
+        self.prune_from_iter = 6000
+        self.prune_until_iter = 30_000
+        self.prune_interval = 500
+        self.prune_interval_maximum = 1500
         
         self.env_scope_center = [0.,0.,0.]
         self.env_scope_radius = 0.0

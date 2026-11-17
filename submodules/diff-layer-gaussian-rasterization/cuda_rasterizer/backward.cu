@@ -210,7 +210,6 @@ __global__ void computeCov2DCUDA(int P,
 	const float* opacities,
 	const float* dL_dconics,
 	float* dL_dopacity,
-	const float* dL_dinvdepth,
 	float3* dL_dmeans,
 	float* dL_dcov,
 	bool antialiasing)
@@ -366,9 +365,6 @@ __global__ void computeCov2DCUDA(int P,
 	float dL_dtx = x_grad_mul * -h_x * tz2 * dL_dJ02;
 	float dL_dty = y_grad_mul * -h_y * tz2 * dL_dJ12;
 	float dL_dtz = -h_x * tz2 * dL_dJ00 - h_y * tz2 * dL_dJ11 + (2 * h_x * t.x) * tz3 * dL_dJ02 + (2 * h_y * t.y) * tz3 * dL_dJ12;
-	// Account for inverse depth gradients
-	if (dL_dinvdepth)
-	dL_dtz -= dL_dinvdepth[idx] / (t.z * t.z);
 
 
 	// Account for transformation of mean to t
@@ -529,15 +525,14 @@ renderCUDA(
 	const float* __restrict__ final_Ts,
 	const uint32_t* __restrict__ n_contrib,
 	const float* __restrict__ dL_dpixels,
-	const float* __restrict__ dL_invdepths,
 	const float* __restrict__ dL_dout_ts,
 	float3* __restrict__ dL_dmean2D,
 	float4* __restrict__ dL_dconic2D,
 	float* __restrict__ dL_dopacity,
 	float* __restrict__ dL_dopacity_attenuation,
 	float* __restrict__ dL_dcolors,
-	float* __restrict__ dL_dinvdepths,
-	float* __restrict__ dL_dinput_ts
+	float* __restrict__ dL_dinput_ts,
+	float* __restrict__ dL_dG2
 )
 {
 	// We rasterize again. Compute necessary block info.
@@ -562,7 +557,6 @@ renderCUDA(
 	__shared__ float4 collected_conic_opacity[BLOCK_SIZE];
 	__shared__ float collected_opac_attenuation[BLOCK_SIZE];
 	__shared__ float collected_colors[C * BLOCK_SIZE];
-	__shared__ float collected_depths[BLOCK_SIZE];
 	__shared__ float collected_input_ts[NUM_CHANNELS_INPUT_DATA * BLOCK_SIZE];
 
 
@@ -587,8 +581,6 @@ renderCUDA(
 	int layer = 0;
 	float accum_rec[K_LAYERS * C] = { 0 };
 	float dL_dpixel[K_LAYERS * C];
-	float dL_invdepth;
-	float accum_invdepth_rec = 0;
 	float dL_dinput_item[K_LAYERS * NUM_CHANNELS_INPUT_DATA];
 	float accum_input_ts_rec[K_LAYERS * NUM_CHANNELS_INPUT_DATA] = { 0 };
 	if (inside)
@@ -596,8 +588,6 @@ renderCUDA(
 		for (int l = 0; l < K_LAYERS; l++)
 			for (int i = 0; i < C; i++)
 				dL_dpixel[l * C + i] = dL_dpixels[l * C * H * W + i * H * W + pix_id];
-		if(dL_invdepths)
-		dL_invdepth = dL_invdepths[pix_id];
 		for (int l = 0; l < K_LAYERS; l++)
 			for (int i = 0; i < NUM_CHANNELS_INPUT_DATA; i++)
 				dL_dinput_item[l * NUM_CHANNELS_INPUT_DATA + i] = dL_dout_ts[l * NUM_CHANNELS_INPUT_DATA * H * W + i * H * W + pix_id];
@@ -606,7 +596,6 @@ renderCUDA(
 	float last_alpha = 0;
 	float last_sh_alpha = 0;
 	float last_color[C] = { 0 };
-	float last_invdepth = 0;
 	float last_input_item[NUM_CHANNELS_INPUT_DATA] = { 0 };
 
 	// Gradient of pixel coordinate w.r.t. normalized 
@@ -630,10 +619,6 @@ renderCUDA(
 			collected_opac_attenuation[block.thread_rank()] = opacity_attenuation[coll_id];
 			for (int i = 0; i < C; i++)
 				collected_colors[i * BLOCK_SIZE + block.thread_rank()] = colors[coll_id * C + i];
-
-			if(dL_invdepths)
-			collected_depths[block.thread_rank()] = depths[coll_id];
-
 			for (int i = 0; i < NUM_CHANNELS_INPUT_DATA; i++)
 				collected_input_ts[i * BLOCK_SIZE + block.thread_rank()] = input_ts[coll_id * NUM_CHANNELS_INPUT_DATA + i];
 		}
@@ -660,7 +645,6 @@ renderCUDA(
 				last_sh_alpha = 0;
 				for (int ch = 0; ch < C; ch++)
 					last_color[ch] = 0;
-				last_invdepth = 0;
 				for (int i = 0; i < NUM_CHANNELS_INPUT_DATA; i++)
 					last_input_item[i] = 0;
 			}
@@ -708,16 +692,6 @@ renderCUDA(
 				// many that were affected by this Gaussian.
 				atomicAdd(&(dL_dcolors[global_id * C + ch]), sh_alpha * T_sh * dL_dchannel);
 				// atomicAdd(&(dL_dcolors[global_id * C + ch]), dchannel_dcolor * dL_dchannel);
-			}
-			// Propagate gradients from inverse depth to alphaas and
-			// per Gaussian inverse depths
-			if (next_layer_contributor < 0 || layer == 1)
-			{
-			const float invd = 1.f / collected_depths[j];
-			accum_invdepth_rec = last_alpha * last_invdepth + (1.f - last_alpha) * accum_invdepth_rec;
-			last_invdepth = invd;
-			dL_dalpha += (invd - accum_invdepth_rec) * dL_invdepth;
-			atomicAdd(&(dL_dinvdepths[global_id]), dchannel_dcolor * dL_invdepth);
 			}
 
 			for (int i = 0; i < NUM_CHANNELS_INPUT_DATA; i++)
@@ -778,6 +752,9 @@ renderCUDA(
 			atomicAdd(&(dL_dopacity[global_id]), G * (dL_dalpha + attenuation_factor * dL_dsh_alpha));
 			// atomicAdd(&(dL_dopacity[global_id]), G * dL_dalpha);
 			atomicAdd(&(dL_dopacity_attenuation[global_id]), -attenuated_alpha * G * dL_dsh_alpha);
+
+			atomicAdd(&(dL_dG2[global_id]), dL_dG * dL_dG);
+			atomicAdd(&(dL_dG2[global_id]), dL_dG_sh * dL_dG_sh);
 		}
 	}
 }
@@ -802,7 +779,6 @@ void BACKWARD::preprocess(
 	const glm::vec3* campos,
 	const float3* dL_dmean2D,
 	const float* dL_dconic,
-	const float* dL_dinvdepth,
 	float* dL_dopacity,
 	const float* dL_dopacity_attenuation,
 	float* dL_dopacity_attenuation_shs,
@@ -831,7 +807,6 @@ void BACKWARD::preprocess(
 		opacities,
 		dL_dconic,
 		dL_dopacity,
-		dL_dinvdepth,
 		(float3*)dL_dmean3D,
 		dL_dcov3D,
 		antialiasing);
@@ -879,15 +854,14 @@ void BACKWARD::render(
 	const float* final_Ts,
 	const uint32_t* n_contrib,
 	const float* dL_dpixels,
-	const float* dL_invdepths,
 	const float* dL_dout_ts,
 	float3* dL_dmean2D,
 	float4* dL_dconic2D,
 	float* dL_dopacity,
 	float* dL_dopacity_attenuation,
 	float* dL_dcolors,
-	float* dL_dinvdepths,
-	float* dL_dinput_ts)
+	float* dL_dinput_ts,
+	float* dL_dG2)
 {
 	renderCUDA<NUM_CHANNELS> << <grid, block >> >(
 		ranges,
@@ -903,14 +877,13 @@ void BACKWARD::render(
 		final_Ts,
 		n_contrib,
 		dL_dpixels,
-		dL_invdepths,
 		dL_dout_ts,
 		dL_dmean2D,
 		dL_dconic2D,
 		dL_dopacity,
 		dL_dopacity_attenuation,
 		dL_dcolors,
-		dL_dinvdepths,
-		dL_dinput_ts
+		dL_dinput_ts,
+		dL_dG2
 		);
 }

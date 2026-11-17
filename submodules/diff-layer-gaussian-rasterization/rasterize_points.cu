@@ -32,7 +32,7 @@ std::function<char*(size_t N)> resizeFunctional(torch::Tensor& t) {
 		return lambda;
 }
 
-std::tuple<int, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor>
+std::tuple<int, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor>
 RasterizeGaussiansCUDA(
 	const torch::Tensor& background,
 	const torch::Tensor& means3D,
@@ -70,7 +70,6 @@ RasterizeGaussiansCUDA(
 	auto float_opts = means3D.options().dtype(torch::kFloat32);
 
 	torch::Tensor out_color = torch::full({K_LAYERS, NUM_CHANNELS, H, W}, 0.0, float_opts);
-	torch::Tensor out_invdepth = torch::full({1, H, W}, 0.0, float_opts);
 	torch::Tensor out_depth_stats = torch::full({3, H, W}, 0.0, float_opts);
 	torch::Tensor out_ts = torch::full({K_LAYERS, NUM_CHANNELS_INPUT_DATA, H, W}, 0.0, float_opts);
 	
@@ -118,17 +117,16 @@ RasterizeGaussiansCUDA(
 			tan_fovy,
 			prefiltered,
 			out_color.contiguous().data<float>(),
-			out_invdepth.contiguous().data<float>(),
 			out_depth_stats.contiguous().data<float>(),
 			out_ts.contiguous().data<float>(),
 			antialiasing,
 			radii.contiguous().data<int>(),
 			debug);
 	}
-	return std::make_tuple(rendered, out_color, radii, geomBuffer, binningBuffer, imgBuffer, out_invdepth, out_depth_stats, out_ts);
+	return std::make_tuple(rendered, out_color, radii, geomBuffer, binningBuffer, imgBuffer, out_depth_stats, out_ts);
 }
 
-std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor>
+std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor>
 RasterizeGaussiansBackwardCUDA(
  	const torch::Tensor& background,
 	const torch::Tensor& means3D,
@@ -146,7 +144,6 @@ RasterizeGaussiansBackwardCUDA(
 	const float tan_fovx,
 	const float tan_fovy,
 	const torch::Tensor& dL_dout_color,
-	const torch::Tensor& dL_dout_invdepth,
 	const torch::Tensor& dL_dout_ts,
 	const torch::Tensor& sh,
 	const int degree,
@@ -181,18 +178,8 @@ RasterizeGaussiansBackwardCUDA(
 	torch::Tensor dL_dopacity_attenuation_shs = torch::zeros({P, M-1, 1}, means3D.options());
 	torch::Tensor dL_dscales = torch::zeros({P, 3}, means3D.options());
 	torch::Tensor dL_drotations = torch::zeros({P, 4}, means3D.options());
-	torch::Tensor dL_dinvdepths = torch::zeros({0, 1}, means3D.options());
 	torch::Tensor dL_dinput_ts = torch::zeros({P, NUM_CHANNELS_INPUT_DATA}, means3D.options());
-		
-	float* dL_dinvdepthsptr = nullptr;
-	float* dL_dout_invdepthptr = nullptr;
-	if(dL_dout_invdepth.size(0) != 0)
-	{
-	dL_dinvdepths = torch::zeros({P, 1}, means3D.options());
-	dL_dinvdepths = dL_dinvdepths.contiguous();
-	dL_dinvdepthsptr = dL_dinvdepths.data<float>();
-	dL_dout_invdepthptr = dL_dout_invdepth.data<float>();
-	}
+	torch::Tensor dL_dG2 = torch::zeros({P, 1}, means3D.options());
 
 	if(P != 0)
 	{	
@@ -219,7 +206,6 @@ RasterizeGaussiansBackwardCUDA(
 			reinterpret_cast<char*>(binningBuffer.contiguous().data_ptr()),
 			reinterpret_cast<char*>(imageBuffer.contiguous().data_ptr()),
 			dL_dout_color.contiguous().data<float>(),
-			dL_dout_invdepthptr,
 			dL_dout_ts.contiguous().data<float>(),
 			dL_dmeans2D.contiguous().data<float>(),
 			dL_dconic.contiguous().data<float>(),	
@@ -227,18 +213,18 @@ RasterizeGaussiansBackwardCUDA(
 			dL_dopacity_attenuation.contiguous().data<float>(),
 			dL_dopacity_attenuation_shs.contiguous().data<float>(),
 			dL_dcolors.contiguous().data<float>(),
-			dL_dinvdepthsptr,
 			dL_dmeans3D.contiguous().data<float>(),
 			dL_dcov3D.contiguous().data<float>(),
 			dL_dsh.contiguous().data<float>(),
 			dL_dscales.contiguous().data<float>(),
 			dL_drotations.contiguous().data<float>(),
 			dL_dinput_ts.contiguous().data<float>(),
+			dL_dG2.contiguous().data<float>(),
 			antialiasing,
 			debug);
 	}
 
-	return std::make_tuple(dL_dmeans2D, dL_dcolors, dL_dopacity, dL_dopacity_attenuation_shs, dL_dmeans3D, dL_dcov3D, dL_dsh, dL_dscales, dL_drotations, dL_dinput_ts);
+	return std::make_tuple(dL_dmeans2D, dL_dcolors, dL_dopacity, dL_dopacity_attenuation_shs, dL_dmeans3D, dL_dcov3D, dL_dsh, dL_dscales, dL_drotations, dL_dinput_ts, dL_dG2);
 }
 
 torch::Tensor markVisible(

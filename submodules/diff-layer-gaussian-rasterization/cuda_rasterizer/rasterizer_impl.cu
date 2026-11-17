@@ -206,7 +206,6 @@ int CudaRasterizer::Rasterizer::forward(
 	const float tan_fovx, float tan_fovy,
 	const bool prefiltered,
 	float* out_color,
-	float* depth,
 	float* depth_stats,
 	float* out_ts,
 	bool antialiasing,
@@ -333,7 +332,6 @@ int CudaRasterizer::Rasterizer::forward(
 		background,
 		out_color,
 		geomState.depths,
-		depth,
 		depth_stats,
 		out_ts
 	), debug)
@@ -366,7 +364,6 @@ void CudaRasterizer::Rasterizer::backward(
 	char* binning_buffer,
 	char* img_buffer,
 	const float* dL_dpix,
-	const float* dL_invdepths,
 	const float* dL_dout_ts,
 	float* dL_dmean2D,
 	float* dL_dconic,
@@ -374,13 +371,13 @@ void CudaRasterizer::Rasterizer::backward(
 	float* dL_dopacity_attenuation,
 	float* dL_dopacity_attenuation_shs,
 	float* dL_dcolor,
-	float* dL_dinvdepth,
 	float* dL_dmean3D,
 	float* dL_dcov3D,
 	float* dL_dsh,
 	float* dL_dscale,
 	float* dL_drot,
 	float* dL_dinput_ts,
+	float* dL_dG2,
 	bool antialiasing,
 	bool debug)
 {
@@ -419,15 +416,14 @@ void CudaRasterizer::Rasterizer::backward(
 		imgState.accum_alpha,
 		imgState.n_contrib,
 		dL_dpix,
-		dL_invdepths,
 		dL_dout_ts,
 		(float3*)dL_dmean2D,
 		(float4*)dL_dconic,
 		dL_dopacity,
 		dL_dopacity_attenuation,
 		dL_dcolor,
-		dL_dinvdepth,
-		dL_dinput_ts), debug);
+		dL_dinput_ts,
+		dL_dG2), debug);
 
 	// Take care of the rest of preprocessing. Was the precomputed covariance
 	// given to us or a scales/rot pair? If precomputed, pass that. If not,
@@ -452,7 +448,6 @@ void CudaRasterizer::Rasterizer::backward(
 		(glm::vec3*)campos,
 		(float3*)dL_dmean2D,
 		dL_dconic,
-		dL_dinvdepth,
 		dL_dopacity,
 		dL_dopacity_attenuation,
 		dL_dopacity_attenuation_shs,

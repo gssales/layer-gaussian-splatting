@@ -61,6 +61,43 @@ def get_expon_lr_func(
 
     return helper
 
+def get_pruning_rate_func(
+    n_gaussians_init,
+    target_ratio=0.1,
+    max_rounds=5,
+    uniform=False,
+):
+    """
+    Returns the pruning rate for each pruning round.
+
+    Args:
+        n_gaussians_init: Gaussian count when pruning starts.
+        target_ratio: Fraction of initial Gaussians to retain.
+        max_rounds: Number of pruning rounds.
+        uniform: Use constant or exponentially decreasing removal counts.
+    """
+    target = int(n_gaussians_init * target_ratio)
+    budget = n_gaussians_init - target
+
+    def helper(round_idx, n_gaussians):
+        if round_idx < 0 or n_gaussians <= target:
+            return 0.0
+
+        if round_idx >= max_rounds - 1:
+            n_remove = n_gaussians - target
+
+        elif uniform:
+            n_remove = budget // max_rounds
+
+        else:
+            n_remove = int(budget / (2 ** (round_idx + 1)))
+
+        n_remove = min(n_remove, n_gaussians - target)
+
+        return n_remove / n_gaussians
+
+    return helper
+
 def strip_lowerdiag(L):
     uncertainty = torch.zeros((L.shape[0], 6), dtype=torch.float, device="cuda")
 

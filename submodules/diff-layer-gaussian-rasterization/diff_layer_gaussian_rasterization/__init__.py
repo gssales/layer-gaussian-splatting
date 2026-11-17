@@ -29,6 +29,7 @@ def rasterize_gaussians(
     scales,
     rotations,
     cov3Ds_precomp,
+    scores,
     raster_settings,
 ):
     return _RasterizeGaussians.apply(
@@ -42,6 +43,7 @@ def rasterize_gaussians(
         scales,
         rotations,
         cov3Ds_precomp,
+        scores,
         raster_settings,
     )
 
@@ -59,6 +61,7 @@ class _RasterizeGaussians(torch.autograd.Function):
         scales,
         rotations,
         cov3Ds_precomp,
+        scores,
         raster_settings,
     ):
 
@@ -90,16 +93,16 @@ class _RasterizeGaussians(torch.autograd.Function):
         )
 
         # Invoke C++/CUDA rasterizer
-        num_rendered, color, radii, geomBuffer, binningBuffer, imgBuffer, invdepths, depth_stats, out_ts = _C.rasterize_gaussians(*args)
+        num_rendered, color, radii, geomBuffer, binningBuffer, imgBuffer, depth_stats, out_ts = _C.rasterize_gaussians(*args)
 
         # Keep relevant tensors for backward
         ctx.raster_settings = raster_settings
         ctx.num_rendered = num_rendered
         ctx.save_for_backward(colors_precomp, means3D, scales, rotations, cov3Ds_precomp, radii, sh, opacities, opacity_attenuation_shs, input_ts, geomBuffer, binningBuffer, imgBuffer)
-        return color, radii, invdepths, depth_stats, out_ts
+        return color, radii, depth_stats, out_ts
 
     @staticmethod
-    def backward(ctx, grad_out_color, _, grad_out_depth, __, grad_out_ts):
+    def backward(ctx, grad_out_color, _, __, grad_out_ts):
 
         # Restore necessary values from context
         num_rendered = ctx.num_rendered
@@ -123,7 +126,6 @@ class _RasterizeGaussians(torch.autograd.Function):
                 raster_settings.tanfovx, 
                 raster_settings.tanfovy, 
                 grad_out_color,
-                grad_out_depth, 
                 grad_out_ts,
                 sh, 
                 raster_settings.sh_degree, 
@@ -137,7 +139,7 @@ class _RasterizeGaussians(torch.autograd.Function):
                 raster_settings.debug)
 
         # Compute gradients for relevant tensors by invoking backward method
-        grad_means2D, grad_colors_precomp, grad_opacities, grad_opacity_attenuation_shs, grad_means3D, grad_cov3Ds_precomp, grad_sh, grad_scales, grad_rotations, grad_input_ts = _C.rasterize_gaussians_backward(*args)        
+        grad_means2D, grad_colors_precomp, grad_opacities, grad_opacity_attenuation_shs, grad_means3D, grad_cov3Ds_precomp, grad_sh, grad_scales, grad_rotations, grad_input_ts, grad_G2 = _C.rasterize_gaussians_backward(*args)        
 
         grads = (
             grad_means3D,
@@ -150,6 +152,7 @@ class _RasterizeGaussians(torch.autograd.Function):
             grad_scales,
             grad_rotations,
             grad_cov3Ds_precomp,
+            grad_G2,
             None,
         )
 
@@ -187,7 +190,7 @@ class GaussianRasterizer(nn.Module):
             
         return visible
 
-    def forward(self, means3D, means2D, opacities, shs = None, opacity_attenuation_shs = None, colors_precomp = None, scales = None, rotations = None, cov3D_precomp = None, input_ts = None):
+    def forward(self, means3D, means2D, opacities, scores, shs = None, opacity_attenuation_shs = None, colors_precomp = None, scales = None, rotations = None, cov3D_precomp = None, input_ts = None):
         
         raster_settings = self.raster_settings
 
@@ -225,6 +228,7 @@ class GaussianRasterizer(nn.Module):
             scales, 
             rotations,
             cov3D_precomp,
+            scores,
             raster_settings,
         )
 

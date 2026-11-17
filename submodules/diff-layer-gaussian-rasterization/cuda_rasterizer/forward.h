@@ -67,7 +67,6 @@ namespace FORWARD
 		const float* bg_color,
 		float* out_color,
 		float* depths,
-		float* depth,
 		float* depth_stats,
 		float* out_ts);
 }

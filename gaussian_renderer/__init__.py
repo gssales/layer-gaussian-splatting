@@ -55,6 +55,14 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
     except:
         pass
 
+    # Create Pruning Score gradient
+    scores = torch.zeros_like(pc._opacity, dtype=pc.get_xyz.dtype, requires_grad=True, device="cuda") + 0
+    try:
+        scores.retain_grad()
+    except:
+        pass
+
+
     # Set up rasterization configuration
     tanfovx = math.tan(viewpoint_camera.FoVx * 0.5)
     tanfovy = math.tan(viewpoint_camera.FoVy * 0.5)
@@ -106,10 +114,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
             sh2rgb = eval_sh(pc.active_sh_degree, shs_view, dir_pp_normalized)
             colors_precomp = torch.clamp_min(sh2rgb + 0.5, 0.0)
         else:
-            if separate_sh:
-                dc, shs = pc.get_features_dc, pc.get_features_rest
-            else:
-                shs = pc.get_features
+            shs = pc.get_features
     else:
         colors_precomp = override_color
 
@@ -128,29 +133,18 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
     input_data = torch.cat([depth, alpha, normal, specular, roughness, _scope_mask, torch.zeros_like(opacity)], dim=1)
 
     # Rasterize visible Gaussians to image, obtain their radii (on screen). 
-    if separate_sh:
-        rendered_image, radii, _ = rasterizer(
-            means3D = means3D,
-            means2D = means2D,
-            dc = dc,
-            shs = shs,
-            colors_precomp = colors_precomp,
-            opacities = opacity,
-            scales = scales,
-            rotations = rotations,
-            cov3D_precomp = cov3D_precomp)
-    else:
-        rendered_image, radii, _, depth_stats, out_ts = rasterizer(
-            means3D = means3D,
-            means2D = means2D,
-            shs = shs,
-            colors_precomp = colors_precomp,
-            opacities = opacity,
-            opacity_attenuation_shs = opacity_attenuation_shs,
-            input_ts = input_data,
-            scales = scales,
-            rotations = rotations,
-            cov3D_precomp = cov3D_precomp)
+    rendered_image, radii, depth_stats, out_ts = rasterizer(
+        means3D = means3D,
+        means2D = means2D,
+        shs = shs,
+        colors_precomp = colors_precomp,
+        opacities = opacity,
+        opacity_attenuation_shs = opacity_attenuation_shs,
+        input_ts = input_data,
+        scales = scales,
+        rotations = rotations,
+        cov3D_precomp = cov3D_precomp,
+        scores = scores)
 
     inv_depth = None
     if viewpoint_camera.depth_reliable:
@@ -161,6 +155,21 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
         exposure = pc.get_exposure_from_name(viewpoint_camera.image_name)
         rendered_image = torch.matmul(rendered_image.permute(1, 2, 0), exposure[:3, :3]).permute(2, 0, 1) + exposure[:3, 3,   None, None]
 
+    rgb = rendered_image[:, :3]       # [K, 3, W, H]
+    image_alpha = rendered_image[:, 3:4]    # [K, 1, W, H]
+
+    # Compute accumulated transparency of layers in front
+    transparency = 1.0 - image_alpha
+    weights = torch.cumprod(
+        transparency.flip(0), dim=0
+    ).flip(0)
+
+    # Shift weights to exclude each layer's own transparency
+    weights = torch.cat([
+        weights[1:],
+        torch.ones_like(weights[:1])
+    ], dim=0)
+
     gaussian_density = depth_stats[2, :, :].unsqueeze(0)
     depth_stats = depth_stats[:2, :, :]
     
@@ -170,13 +179,8 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
     specular_map = out_ts[:,5:6]
     roughness_map = out_ts[:,6:7]
     env_scope_mask = out_ts[:,7:8]
-    attenuation_map = -out_ts[:,8:9] # [K,1,H,W]
+    attenuation_map = out_ts[:,8:9] # [K,1,H,W]
 
-    image_alpha = rendered_image[:,3:4, :, :]
-    image_alpha_compose = 1 - image_alpha[1]
-    rendered_image = rendered_image[:,:3, :, :]
-
-    alpha_compose = 1 - alpha_map[1]
     if reflection_training:
         normalized_normal_map = (normal_map.permute(0,2,3,1) / torch.norm(normal_map.permute(0,2,3,1), dim=-1, keepdim=True).clamp(min=1e-6)).permute(0,3,1,2)
 
@@ -184,15 +188,15 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
         refl_color = get_refl_color(pc.get_envmap, viewpoint_camera, normalized_normal_map, r_map)
 
         if use_brdf:
-            reflectance = get_brdf_reflectance(pc.get_brdf_lut, viewpoint_camera.get_camera_rays(), rendered_image, specular_map, roughness_map, normalized_normal_map.detach())
+            reflectance = get_brdf_reflectance(pc.get_brdf_lut, viewpoint_camera.get_camera_rays(), rgb, specular_map, roughness_map, normalized_normal_map.detach())
         else:
             reflectance = torch.ones_like(specular_map)
 
-        final_image_layers = rendered_image * (1 - specular_map) + refl_color * specular_map * reflectance
-        final_image = final_image_layers[0] * image_alpha_compose + final_image_layers[1]
+        final_image_layers = rgb * (1 - specular_map) + refl_color * specular_map * reflectance
+        final_image = (final_image_layers * weights).sum(0)
     else:
-        refl_color = torch.zeros_like(rendered_image)
-        final_image = rendered_image[0] * image_alpha_compose + rendered_image[1]
+        refl_color = torch.zeros_like(rgb)
+        final_image = (rgb * weights).sum(0)
 
     surf_normal = torch.zeros_like(normal_map)
     if normal_regularization:
@@ -203,15 +207,15 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor,
 
     # Those Gaussians that were frustum culled or had a radius of 0 were not visible.
     # They will be excluded from value updates used in the splitting criteria.
-    rendered_image = rendered_image.clamp(0, 1)
     out = {
         "render": final_image,
-        "render_layers": rendered_image,
+        "render_layers": rgb,
         "inv_depth": inv_depth,
         "specular_map" : specular_map,
         "roughness_map" : roughness_map,
         "refl_color" : refl_color,
         "viewspace_points": screenspace_points,
+        "scores": scores,
         "visibility_filter" : (radii > 0).nonzero(),
         "radii": radii,
         "depth" : depth_map,
