@@ -64,8 +64,8 @@ def get_expon_lr_func(
 def get_pruning_rate_func(
     n_gaussians_init,
     target_ratio=0.1,
-    max_rounds=5,
-    uniform=False,
+    max_rounds=54,
+    decay_power=1.0,
 ):
     """
     Returns the pruning rate for each pruning round.
@@ -74,23 +74,42 @@ def get_pruning_rate_func(
         n_gaussians_init: Gaussian count when pruning starts.
         target_ratio: Fraction of initial Gaussians to retain.
         max_rounds: Number of pruning rounds.
-        uniform: Use constant or exponentially decreasing removal counts.
+        decay_power: how fast the pruning rate slows.
     """
     target = int(n_gaussians_init * target_ratio)
     budget = n_gaussians_init - target
 
+    # Smoothly decreasing weights
+    weights = [
+        (1.0 - n / max_rounds) ** decay_power
+        for n in range(max_rounds)
+    ]
+
+    # Normalize the total pruning budget
+    total_weight = sum(weights)
+
+    # Cumulative budget fractions avoid rounding drift
+    cumulative = [0.0]
+    for w in weights:
+        cumulative.append(cumulative[-1] + w / total_weight)
+
     def helper(round_idx, n_gaussians):
-        if round_idx < 0 or n_gaussians <= target:
+        if round_idx < 0 or round_idx >= max_rounds:
             return 0.0
 
-        if round_idx >= max_rounds - 1:
+        if n_gaussians <= target:
+            return 0.0
+
+        # Last round removes remaining budget
+        if round_idx == max_rounds - 1:
             n_remove = n_gaussians - target
-
-        elif uniform:
-            n_remove = budget // max_rounds
-
         else:
-            n_remove = int(budget / (2 ** (round_idx + 1)))
+            n_remove = int(
+                budget * (
+                    cumulative[round_idx + 1]
+                    - cumulative[round_idx]
+                )
+            )
 
         n_remove = min(n_remove, n_gaussians - target)
 
@@ -194,4 +213,12 @@ def colormap(map, cmap="turbo"):
     map = (map - map.min()) / (map.max() - map.min())
     map = (map * 255).round().long().squeeze()
     map = colors[map].permute(2,0,1)
+    return map
+
+def colormap4(map, cmap="turbo"):
+    import matplotlib.pyplot as plt
+    colors = torch.tensor(plt.cm.get_cmap(cmap).colors).to(map.device)
+    map = (map - map.min()) / (map.max() - map.min())
+    map = (map * 255).round().long().squeeze()
+    map = colors[map].permute(0,3,1,2)
     return map
