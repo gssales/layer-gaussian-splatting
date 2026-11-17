@@ -419,6 +419,20 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                             if opt.opac_lr0_interval > 0 and iteration != normal_prop_until_iter:
                                 gaussians.set_opacity_lr(0.0)
 
+            elif (iteration < opt.prune_until_iter) and (iteration % opt.prune_interval_maximum == 0):
+                pruning_rate = pruning_rate_func(
+                    round_idx=n_pruning_rounds,
+                    n_gaussians=gaussians.get_xyz.shape[0],
+                )
+                if pruning_rate > 0:
+                    avg_view_loss = reconstruction_detection(scene, gaussians, pipe, background, iteration > opt.refl_from_iter)
+                    print("\n[loss_stamp {}],[per_view_loss {}]".format(last_avg_view_loss, avg_view_loss))
+                    if avg_view_loss < 0.99 * last_avg_view_loss:
+                        prune(scene, gaussians, pipe, background, pruning_rate,
+                            iteration > opt.refl_from_iter, iteration)
+                        n_pruning_rounds += 1
+                        last_avg_view_loss = avg_view_loss
+
             if not opt.no_color_prop:
                 if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= color_sabotage_until_iter):
                     refl = gaussians.get_specular
