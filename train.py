@@ -390,11 +390,11 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                         else:
                             iteration_no_prune += opt.prune_interval
 
+                opacity_reset_0 = False
+                if iteration % opt.opacity_reset_interval == 0 or (dataset.white_background and iteration == opt.densify_from_iter):
+                    opacity_reset_0 = True
+                    gaussians.reset_opacity()
                 if not opt.no_normal_prop:
-                    opacity_reset_0 = False
-                    if iteration % opt.opacity_reset_interval == 0 or (dataset.white_background and iteration == opt.densify_from_iter):
-                        opacity_reset_0 = True
-                        gaussians.reset_opacity()
                 
                     if opt.opac_lr0_interval > 0 and (iteration-500) % opt.opac_lr0_interval == 0 and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
                         gaussians.set_opacity_lr(opt.opacity_lr)

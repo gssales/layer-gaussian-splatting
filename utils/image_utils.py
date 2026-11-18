@@ -36,6 +36,9 @@ def render_net_image(render_pkg, render_items, render_mode, max_layers, layer):
     elif output == 'sh alpha':
         net_image = render_pkg["image_alpha"]
         use_sh_alpha = True
+    elif output == 'attenuation':
+        net_image = render_pkg["attenuation_map"]
+        use_sh_alpha = True
     elif output == 'normal':
         net_image = render_pkg["normal_map"]
         net_image = (net_image+1)/2

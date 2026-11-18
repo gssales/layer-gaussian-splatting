@@ -86,6 +86,7 @@ class GaussianModel:
     def capture(self):
         return (
             self.active_sh_degree,
+            self.active_sh_opac_attenuation_degree,
             self._xyz,
             self._features_dc,
             self._features_rest,
@@ -104,6 +105,7 @@ class GaussianModel:
     
     def restore(self, model_args, training_args):
         (self.active_sh_degree, 
+        self.active_sh_opac_attenuation_degree,
         self._xyz, 
         self._features_dc, 
         self._features_rest,
@@ -481,6 +483,7 @@ class GaussianModel:
         self._rotation = nn.Parameter(torch.tensor(rots, dtype=torch.float, device="cuda").requires_grad_(True))
 
         self.active_sh_degree = self.max_sh_degree
+        self.active_sh_opac_attenuation_degree = self.max_sh_degree
 
     def replace_tensor_to_optimizer(self, tensor, name):
         optimizable_tensors = {}
