@@ -465,7 +465,7 @@ renderCUDA(
 					n_contrib[layer * H * W + pix_id] = contributor-1;
 
 					T = 1.0f;
-					test_T_sh = 1 - sh_alpha;;
+					test_T_sh = 1 - sh_alpha;
 					T_sh = 1.0f;
 				}
 			}

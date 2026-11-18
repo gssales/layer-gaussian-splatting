@@ -397,7 +397,7 @@ class GaussianModel:
         if exclusive_msk is not None:
             dist_opac_att[exclusive_msk] = opac_att[exclusive_msk]
         optimizable_tensors = self.replace_tensor_to_optimizer(dist_opac_att, "opacity_attenuation")
-        self._features_dc = optimizable_tensors["opacity_attenuation"]
+        self._opacity_attenuation = optimizable_tensors["opacity_attenuation"]
 
     def set_opacity_lr(self, lr):
         for param_group in self.optimizer.param_groups:

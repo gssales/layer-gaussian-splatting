@@ -127,7 +127,7 @@ class OptimizationParams(ParamGroup):
         self.lambda_attenuation = 0.0
 
         # pruning parameters
-        self.prune_from_iter = 6000
+        self.prune_from_iter = 3000
         self.prune_until_iter = 30_000
         self.prune_interval = 500
         self.prune_interval_maximum = 1500
