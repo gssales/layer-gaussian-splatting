@@ -23,7 +23,7 @@ import uuid
 from tqdm import tqdm
 from utils.image_utils import psnr, render_net_image
 from argparse import ArgumentParser, Namespace
-from arguments import ModelParams, PipelineParams, OptimizationParams
+from arguments import ModelParams, PipelineParams, OptimizationParams, load_yaml_config
 try:
     from torch.utils.tensorboard import SummaryWriter
     TENSORBOARD_FOUND = True
@@ -195,7 +195,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
     iter_end = torch.cuda.Event(enable_timing = True)
 
     use_sparse_adam = opt.optimizer_type == "sparse_adam" and SPARSE_ADAM_AVAILABLE 
-    depth_l1_weight = get_expon_lr_func(opt.depth_l1_weight_init, opt.depth_l1_weight_final, max_steps=densify_until_iteration)
+    depth_l1_weight = get_expon_lr_func(opt.depth_l1_weight_init, opt.depth_l1_weight_final, max_steps=opt.iterations)
 
     viewpoint_stack = scene.getTrainCameras().copy()
     viewpoint_indices = list(range(len(viewpoint_stack)))
@@ -295,7 +295,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
         env_scope_mask = render_pkg["env_scope_mask"] if opt.env_scope_radius > 0 else None
          # regularization
-        if opt.lambda_normal > 0:
+        if iteration > 7000 and opt.lambda_normal > 0:
             rend_normal  = render_pkg['normal_map']
             surf_normal = render_pkg['surf_normal']
             normal_error = (1 - (rend_normal * surf_normal).sum(dim=1))[None]
@@ -368,7 +368,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                             n_gaussians_init=gaussians.get_xyz.shape[0],
                             target_ratio=0.1,
                             max_rounds=(opt.prune_until_iter - opt.prune_from_iter)//opt.prune_interval,
-                            power_decay=2.0
+                            power_decay=opt.prune_scheduler_power_decay
                         )
                         n_pruning_rounds = 0
                         iteration_no_prune = 0
@@ -443,14 +443,14 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                         color_mask = torch.logical_or(color_mask, outside_msk)
                     gaussians.dist_color(exclusive_msk=color_mask)
 
-                if (iteration-500) % 1000 == 0 and ((opt.feature_rest_from_iter + opt.opac_attenuation_from_iter) < iteration <= color_sabotage_until_iter):
+            if not opt.no_opac_attn_prop:
+                if iteration % 1000 == 0 and ((opt.feature_rest_from_iter + opt.opac_attenuation_from_iter) < iteration <= color_sabotage_until_iter):
                     opac_att = gaussians.get_opacity_attenuation # [P, 15, 1]
-                    att_mask = (opac_att.abs() > 1e-3).any(dim=(1, 2))
+                    att_mask = (opac_att.abs() > 1e-2).flatten(start_dim=1).any(dim=(1, 2))
                     outside_msk = get_outside_msk() # [P]
                     if outside_msk is not None:
-                        print(outside_msk.shape, att_mask.shape)
                         att_mask = torch.logical_or(att_mask, outside_msk)
-                    gaussians.dist_color(exclusive_msk=att_mask)
+                    gaussians.dist_opac_attenuation(noise_range=1e-2, exclusive_msk=att_mask)
 
             # Optimizer step
             if iteration < opt.iterations:
@@ -644,6 +644,12 @@ if __name__ == "__main__":
     parser.add_argument('--disable_viewer', action='store_true', default=False)
     parser.add_argument("--checkpoint_iterations", nargs="+", type=int, default=[])
     parser.add_argument("--start_checkpoint", type=str, default = None)
+
+    parser.add_argument("--config", type=str, default=None)
+
+    # Load YAML defaults
+    load_yaml_config(parser)
+
     args = parser.parse_args(sys.argv[1:])
     args.save_iterations.append(args.iterations)
     

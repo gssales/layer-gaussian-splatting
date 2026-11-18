@@ -9,6 +9,7 @@
 # For inquiries contact  george.drettakis@inria.fr
 #
 
+import yaml
 from argparse import ArgumentParser, Namespace
 import sys
 import os
@@ -104,14 +105,14 @@ class OptimizationParams(ParamGroup):
         self.densify_until_iter = 15_000
         self.densify_grad_threshold = 0.0002
         self.depth_l1_weight_init = 1.0
-        self.depth_l1_weight_final = 0.01
+        self.depth_l1_weight_final = 0.005
         self.random_background = False
         self.optimizer_type = "default"
 
         self.init_specular = 1e-2
         self.refl_from_iter = 999999 #500
         self.feature_rest_from_iter = 0 #7_000
-        self.opac_attenuation_from_iter = 7_000
+        self.opac_attenuation_from_iter = 999999
         self.opac_lr0_interval = 200
         self.densification_interval_when_prop = 500
         self.longer_prop_iter = 0
@@ -121,6 +122,7 @@ class OptimizationParams(ParamGroup):
         self.color_sabotage_until_iter = 24_000
         self.no_color_prop = False
         self.no_normal_prop = False
+        self.no_opac_attn_prop = False
 
         self.lambda_attenuation = 0.0
 
@@ -129,6 +131,7 @@ class OptimizationParams(ParamGroup):
         self.prune_until_iter = 30_000
         self.prune_interval = 500
         self.prune_interval_maximum = 1500
+        self.prune_scheduler_power_decay = 3.0
         
         self.env_scope_center = [0.,0.,0.]
         self.env_scope_radius = 0.0
@@ -155,3 +158,30 @@ def get_combined_args(parser : ArgumentParser):
         if v != None:
             merged_dict[k] = v
     return Namespace(**merged_dict)
+
+def load_yaml_config(parser, argv=None):
+    # Parse only the config argument first
+    config_parser = ArgumentParser(add_help=False)
+    config_parser.add_argument("--config", type=str, default=None)
+
+    config_args, _ = config_parser.parse_known_args(argv)
+
+    if config_args.config is None:
+        return
+
+    with open(config_args.config, "r") as f:
+        config = yaml.safe_load(f) or {}
+
+    # Flatten parameter groups
+    defaults = {}
+
+    for group_name, params in config.items():
+        if not isinstance(params, dict):
+            raise ValueError(
+                f"Expected dictionary for group {group_name}"
+            )
+
+        defaults.update(params)
+
+    # Update argparse defaults
+    parser.set_defaults(**defaults)

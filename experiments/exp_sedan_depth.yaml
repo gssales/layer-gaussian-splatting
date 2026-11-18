@@ -1,0 +1,10 @@
+ModelParams:
+  _source_path: "/mnt/data/ref_real/sedan"
+  _depths: "/mnt/data/ref_real/sedan/depths"
+  _resolution: 900
+  data_device: "cpu"
+  eval: True
+
+OptimizationParams:
+  no_color_prop: True
+  no_normal_prop: True
