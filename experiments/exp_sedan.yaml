@@ -1,6 +1,6 @@
 ModelParams:
-  _source_path: "/mnt/data/ref_real/sedan"
-  _resolution: 900
+  source_path: "/mnt/data/ref_real/sedan"
+  resolution: 900
   data_device: "cpu"
   eval: True
 

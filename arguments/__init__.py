@@ -131,7 +131,7 @@ class OptimizationParams(ParamGroup):
         self.prune_until_iter = 30_000
         self.prune_interval = 500
         self.prune_interval_maximum = 1500
-        self.prune_scheduler_power_decay = 3.0
+        self.prune_scheduler_decay_power = 3.0
         
         self.env_scope_center = [0.,0.,0.]
         self.env_scope_radius = 0.0

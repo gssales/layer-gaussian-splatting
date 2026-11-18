@@ -368,7 +368,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                             n_gaussians_init=gaussians.get_xyz.shape[0],
                             target_ratio=0.1,
                             max_rounds=(opt.prune_until_iter - opt.prune_from_iter)//opt.prune_interval,
-                            power_decay=opt.prune_scheduler_power_decay
+                            decay_power=opt.prune_scheduler_decay_power
                         )
                         n_pruning_rounds = 0
                         iteration_no_prune = 0
