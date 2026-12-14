@@ -346,15 +346,6 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                 tqdm.write("[ITER {}] Saving Gaussians".format(iteration))
                 scene.save(iteration)
 
-            if iteration % 1000 == 0:
-                progress_report(iteration, scene, render, render_params)
-                opacity_attn = gaussians.get_opacity_attenuation
-                tqdm.write(f"[ITER {iteration}] Opacity attenuation stats: min {opacity_attn.min().item():.4f}, max {opacity_attn.max().item():.4f}, mean {opacity_attn.mean().item():.4f}")
-                attenuation = render_pkg["attenuation_map"]
-                tqdm.write(f"[ITER {iteration}] Attenuation map stats: min {attenuation.min().item():.4f}, max {attenuation.max().item():.4f}, mean {attenuation.mean().item():.4f}")
-                alpha_map = render_pkg["alpha_map"]
-                tqdm.write(f"[ITER {iteration}] Alpha map stats: min {alpha_map.min().item():.4f}, max {alpha_map.max().item():.4f}, mean {alpha_map.mean().item():.4f}")
-
             # Densification
             if iteration < densify_until_iteration:
                 # Keep track of max radii in image-space for pruning
@@ -493,104 +484,7 @@ def prepare_output_and_logger(args):
         print("Tensorboard not available: not logging progress")
     return tb_writer
 
-def progress_report(iteration, scene : Scene, renderFunc, renderArgs):
-    report_cams = scene.getTrainCameras()[0::16]
-    progress_path = os.path.join(scene.model_path, "progress")
-    os.makedirs(progress_path, exist_ok=True)
-
-    render_path = os.path.join(progress_path, "render")
-    specular_path = os.path.join(progress_path, "specular")
-    roughness_path = os.path.join(progress_path, "roughness")
-    refl_color_path = os.path.join(progress_path, "refl_color")
-    normal_path = os.path.join(progress_path, "normal")
-    surf_normal_path = os.path.join(progress_path, "surf_normal")
-    alpha_path = os.path.join(progress_path, "alpha")
-    depth_path = os.path.join(progress_path, "depth")
-    gaussian_density_path = os.path.join(progress_path, "gaussian_density")
-    env_scope_mask_path = os.path.join(progress_path, "env_scope_mask")
-    os.makedirs(render_path, exist_ok=True)
-    os.makedirs(specular_path, exist_ok=True)
-    os.makedirs(roughness_path, exist_ok=True)
-    os.makedirs(refl_color_path, exist_ok=True)
-    os.makedirs(normal_path, exist_ok=True)
-    os.makedirs(surf_normal_path, exist_ok=True)
-    os.makedirs(alpha_path, exist_ok=True)
-    os.makedirs(depth_path, exist_ok=True)
-    os.makedirs(gaussian_density_path, exist_ok=True)
-    os.makedirs(env_scope_mask_path, exist_ok=True)
-
-    for vind, cam in enumerate(report_cams):
-        render_pkg = renderFunc(cam, scene.gaussians, *renderArgs)
-
-        image = render_pkg["render"]
-        layers = render_pkg["render_layers"]
-        os.makedirs(os.path.join(render_path, f"view_{vind}"), exist_ok=True)
-        torchvision.utils.save_image(image, os.path.join(render_path, f"view_{vind}", f"iter_{iteration}_render.png"))
-        torchvision.utils.save_image(layers, os.path.join(render_path, f"view_{vind}", f"iter_{iteration}_render_layers.png"))
-
-        specular_map = render_pkg["specular_map"]
-        os.makedirs(os.path.join(specular_path, f"view_{vind}"), exist_ok=True)
-        torchvision.utils.save_image(specular_map, os.path.join(specular_path, f"view_{vind}", f"iter_{iteration}_specular_map.png"))
-
-        roughness_map = render_pkg["roughness_map"]
-        os.makedirs(os.path.join(roughness_path, f"view_{vind}"), exist_ok=True)
-        torchvision.utils.save_image(roughness_map, os.path.join(roughness_path, f"view_{vind}", f"iter_{iteration}_roughness_map.png"))
-
-        refl_color = render_pkg["refl_color"]
-        os.makedirs(os.path.join(refl_color_path, f"view_{vind}"), exist_ok=True)
-        torchvision.utils.save_image(refl_color, os.path.join(refl_color_path, f"view_{vind}", f"iter_{iteration}_refl_color.png"))
-
-        normal_map = render_pkg["normal_map"]
-        normal_map = (normal_map + 1.0) / 2.0
-        os.makedirs(os.path.join(normal_path, f"view_{vind}"), exist_ok=True)
-        torchvision.utils.save_image(normal_map, os.path.join(normal_path, f"view_{vind}", f"iter_{iteration}_normal_map.png"))
-
-        surf_normal = render_pkg["surf_normal"]
-        surf_normal = (surf_normal + 1.0) / 2.0
-        os.makedirs(os.path.join(surf_normal_path, f"view_{vind}"), exist_ok=True)
-        torchvision.utils.save_image(surf_normal, os.path.join(surf_normal_path, f"view_{vind}", f"iter_{iteration}_surf_normal.png"))
-
-        alpha_map = render_pkg["alpha_map"]
-        image_alpha = render_pkg["image_alpha"]
-        attenuation_map = render_pkg["attenuation_map"].clamp(0.0, 1.0)
-        os.makedirs(os.path.join(alpha_path, f"view_{vind}"), exist_ok=True)
-        torchvision.utils.save_image(alpha_map, os.path.join(alpha_path, f"view_{vind}", f"iter_{iteration}_alpha_map.png"))
-        torchvision.utils.save_image(image_alpha, os.path.join(alpha_path, f"view_{vind}", f"iter_{iteration}_image_alpha.png"))
-        torchvision.utils.save_image(attenuation_map, os.path.join(alpha_path, f"view_{vind}", f"iter_{iteration}_attenuation_map.png"))
-
-        alpha_compose = 1 - alpha_map[1]
-        depth = render_pkg["depth"]
-        depth_img = depth[0] * alpha_compose + depth[1]
-        depth_img = depth_img.permute(1, 2, 0)
-        depth_img = plot_colormap(depth_img.cpu().numpy(), cmap='turbo', vmax=None)
-        os.makedirs(os.path.join(depth_path, f"view_{vind}"), exist_ok=True)
-        torchvision.utils.save_image(depth/depth.max(), os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_depth.png"))
-        torchvision.utils.save_image(depth_img, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_depth_colormap.png"))
-
-        inv_depth = render_pkg["inv_depth"]#.permute(1, 2, 0)
-        if inv_depth is not None:
-            torchvision.utils.save_image(inv_depth, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_inv_depth.png"))
-
-        depth_stats = render_pkg["depth_stats"]
-        mean_depth = depth_stats[..., 0]
-        mean_depth = plot_colormap(mean_depth.cpu().numpy(), cmap='turbo', vmax=None)
-        max_depth = depth_stats[..., 1]
-        max_depth = plot_colormap(max_depth.cpu().numpy(), cmap='turbo', vmax=None)
-        torchvision.utils.save_image(mean_depth, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_mean_depth.png"))
-        torchvision.utils.save_image(max_depth, os.path.join(depth_path, f"view_{vind}", f"iter_{iteration}_max_depth.png"))
-
-        gaussian_density = render_pkg["gaussian_density"]
-        gaussian_density_img = gaussian_density.permute(1, 2, 0)
-        gaussian_density_img = plot_colormap(gaussian_density_img.cpu().numpy(), cmap='turbo', vmax=None)
-        os.makedirs(os.path.join(gaussian_density_path, f"view_{vind}"), exist_ok=True)
-        torchvision.utils.save_image(gaussian_density_img, os.path.join(gaussian_density_path, f"view_{vind}", f"iter_{iteration}_gaussian_density.png"))
-
-        env_scope_mask = render_pkg["env_scope_mask"]
-        os.makedirs(os.path.join(env_scope_mask_path, f"view_{vind}"), exist_ok=True)
-        torchvision.utils.save_image(env_scope_mask, os.path.join(env_scope_mask_path, f"view_{vind}", f"iter_{iteration}_env_scope_mask.png"))
-
-
-def training_report(tb_writer, iteration, Ll1, loss, l1_loss, elapsed, testing_iterations, scene : Scene, renderFunc, renderArgs, train_test_exp, render_pkg, vind):
+def training_report(tb_writer, iteration, Ll1, loss, l1_loss, elapsed, testing_iterations, scene : Scene, renderFunc, renderArgs):
     if tb_writer:
         tb_writer.add_scalar('train_loss_patches/l1_loss', Ll1.item(), iteration)
         tb_writer.add_scalar('train_loss_patches/total_loss', loss.item(), iteration)
@@ -607,20 +501,42 @@ def training_report(tb_writer, iteration, Ll1, loss, l1_loss, elapsed, testing_i
                 l1_test = 0.0
                 psnr_test = 0.0
                 for idx, viewpoint in enumerate(config['cameras']):
-                    image = torch.clamp(renderFunc(viewpoint, scene.gaussians, *renderArgs)["render"], 0.0, 1.0)
+                    render_pkg = renderFunc(viewpoint, scene.gaussians, *renderArgs)
+                    image = torch.clamp(render_pkg["render"], 0.0, 1.0)
+                    if viewpoint.alpha_mask is not None:
+                        alpha_mask = viewpoint.alpha_mask.cuda()
+                        image *= alpha_mask
                     gt_image = torch.clamp(viewpoint.original_image.to("cuda"), 0.0, 1.0)
-                    if train_test_exp:
-                        image = image[..., image.shape[-1] // 2:]
-                        gt_image = gt_image[..., gt_image.shape[-1] // 2:]
                     if tb_writer and (idx < 5):
                         tb_writer.add_images(config['name'] + "_view_{}/render".format(viewpoint.image_name), image[None], global_step=iteration)
                         if iteration == testing_iterations[0]:
                             tb_writer.add_images(config['name'] + "_view_{}/ground_truth".format(viewpoint.image_name), gt_image[None], global_step=iteration)
+                        if "render_layers" in render_pkg:
+                            render_layers = render_pkg["render_layers"]
+                            tb.add_images(config['name'] + "_view_{}/render_layers".format(viewpoint.image_name), render_layers[None], global_step=iteration)
+                        if "specular" in render_pkg:
+                            specular = render_pkg["specular"]
+                            tb.add_images(config['name'] + "_view_{}/specular".format(viewpoint.image_name), specular[None], global_step=iteration)
+                        if "roughness" in render_pkg:
+                            roughness = render_pkg["roughness"]
+                            tb.add_images(config['name'] + "_view_{}/roughness".format(viewpoint.image_name), roughness[None], global_step=iteration)
+                        if "refl_color" in render_pkg:
+                            refl_color = render_pkg["refl_color"]
+                            tb.add_images(config['name'] + "_view_{}/refl_color".format(viewpoint.image_name), refl_color[None], global_step=iteration)
+                        if "normal_map" in render_pkg:
+                            normal_map = render_pkg["normal_map"]
+                            normal_map = (normal_map + 1.0) / 2.0
+                            tb.add_images(config['name'] + "_view_{}/normal_map".format(viewpoint.image_name), normal_map[None], global_step=iteration)
+                        if "surf_normal" in render_pkg:
+                            surf_normal = render_pkg["surf_normal"]
+                            surf_normal = (surf_normal + 1.0) / 2.0
+                            tb.add_images(config['name'] + "_view_{}/surf_normal".format(viewpoint.image_name), surf_normal[None], global_step=iteration)
+                        
                     l1_test += l1_loss(image, gt_image).mean().double()
                     psnr_test += psnr(image, gt_image).mean().double()
                 psnr_test /= len(config['cameras'])
                 l1_test /= len(config['cameras'])          
-                print("\n[ITER {}] Evaluating {}: L1 {} PSNR {}".format(iteration, config['name'], l1_test, psnr_test))
+                tqdm.write("\n[ITER {}] Evaluating {}: L1 {} PSNR {}".format(iteration, config['name'], l1_test, psnr_test))
                 if tb_writer:
                     tb_writer.add_scalar(config['name'] + '/loss_viewpoint - l1_loss', l1_test, iteration)
                     tb_writer.add_scalar(config['name'] + '/loss_viewpoint - psnr', psnr_test, iteration)
