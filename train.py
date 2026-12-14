@@ -82,7 +82,10 @@ def reconstruction_detection(scene, gaussians, pipe, background, refl_training):
     with torch.enable_grad():
         pbar = tqdm(
             total=len(scene.getTrainCameras()),
-            desc='Computing Reconstruction Loss')
+            desc='Computing Reconstruction Loss',
+            position=0,
+            leave=False,
+            dynamic_ncols=True)
         total_loss = 0
         for view in scene.getTrainCameras():
             image = render(view, gaussians, pipe, background,
@@ -104,7 +107,10 @@ def prune(scene, gaussians, pipe, background, prune_ratio, refl_training, iterat
     with torch.enable_grad():
         pbar = tqdm(
             total=len(scene.getTrainCameras()),
-            desc='Computing Pruning Scores')
+            desc='Computing Pruning Scores',
+            position=0,
+            leave=False,
+            dynamic_ncols=True)
         scores = torch.zeros_like(gaussians.get_opacity)
         for view in scene.getTrainCameras():
             render_pkg = render(view, gaussians, pipe, background,
@@ -139,12 +145,13 @@ def prune(scene, gaussians, pipe, background, prune_ratio, refl_training, iterat
             
             (image.sum() + 0.10 * (image * weight.unsqueeze(0)).sum()).backward()
             scores += img_scores.grad
+            gaussians.optimizer.zero_grad(set_to_none = True)
 
             pbar.update(1)
         pbar.close()
 
     pruned = gaussians.prune_gaussians(prune_ratio, scores)
-    print(f"\n[ITER {iteration}] Pruned {pruned.item():.4f} Gaussians")
+    tqdm.write(f"[ITER {iteration}] Pruned {pruned.item():.4f} Gaussians")
 
     iter_end.record()
     iter_end.synchronize()
@@ -169,7 +176,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
     first_iter = 0
     tb_writer = prepare_output_and_logger(dataset)
     gaussians = GaussianModel(dataset.sh_degree, opt.init_specular, dataset.cubemap_resol, opt.optimizer_type)
-    scene = Scene(dataset, gaussians, shuffle=False)
+    scene = Scene(dataset, gaussians)
     gaussians.training_setup(opt)
     if checkpoint:
         (model_params, first_iter) = torch.load(checkpoint)
@@ -204,7 +211,10 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
     ema_attenuation_for_log = 0.0
     ema_normal_for_log = 0.0
 
-    progress_bar = tqdm(range(first_iter, opt.iterations), desc="Training progress")
+    progress_bar = tqdm(range(first_iter, opt.iterations), 
+                        desc="Training progress",
+                        position=1,
+                        dynamic_ncols=True)
     first_iter += 1
     for iteration in range(first_iter, opt.iterations + 1):
         network_viewer(dataset, opt, iteration, gaussians, pipe, background, get_outside_msk())
@@ -216,6 +226,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
         # Every 1000 its we increase the levels of SH up to a maximum degree
         if iteration > opt.feature_rest_from_iter and iteration % 1000 == 0:
             gaussians.oneupSHdegree()
+            tqdm.write(f"[ITER {iteration}] Up SH Degree to {gaussians.active_sh_degree}")
             
         if iteration > (opt.feature_rest_from_iter + opt.opac_attenuation_from_iter) and iteration % 1000 == 0:
             gaussians.oneupSHopacAttenuationdegree()
@@ -332,17 +343,17 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             render_params = (pipe, background, 1., SPARSE_ADAM_AVAILABLE, None, dataset.train_test_exp, iteration > opt.refl_from_iter, False, opt.lambda_normal > 0, get_outside_msk())
             training_report(tb_writer, iteration, Ll1, loss, l1_loss, iter_start.elapsed_time(iter_end), testing_iterations, scene, render, render_params, dataset.train_test_exp, render_pkg, vind)
             if (iteration in saving_iterations):
-                print("\n[ITER {}] Saving Gaussians".format(iteration))
+                tqdm.write("[ITER {}] Saving Gaussians".format(iteration))
                 scene.save(iteration)
 
             if iteration % 1000 == 0:
                 progress_report(iteration, scene, render, render_params)
                 opacity_attn = gaussians.get_opacity_attenuation
-                print(f"\n[ITER {iteration}] Opacity attenuation stats: min {opacity_attn.min().item():.4f}, max {opacity_attn.max().item():.4f}, mean {opacity_attn.mean().item():.4f}")
+                tqdm.write(f"[ITER {iteration}] Opacity attenuation stats: min {opacity_attn.min().item():.4f}, max {opacity_attn.max().item():.4f}, mean {opacity_attn.mean().item():.4f}")
                 attenuation = render_pkg["attenuation_map"]
-                print(f"[ITER {iteration}] Attenuation map stats: min {attenuation.min().item():.4f}, max {attenuation.max().item():.4f}, mean {attenuation.mean().item():.4f}")
+                tqdm.write(f"[ITER {iteration}] Attenuation map stats: min {attenuation.min().item():.4f}, max {attenuation.max().item():.4f}, mean {attenuation.mean().item():.4f}")
                 alpha_map = render_pkg["alpha_map"]
-                print(f"[ITER {iteration}] Alpha map stats: min {alpha_map.min().item():.4f}, max {alpha_map.max().item():.4f}, mean {alpha_map.mean().item():.4f}")
+                tqdm.write(f"[ITER {iteration}] Alpha map stats: min {alpha_map.min().item():.4f}, max {alpha_map.max().item():.4f}, mean {alpha_map.mean().item():.4f}")
 
             # Densification
             if iteration < densify_until_iteration:
@@ -356,42 +367,13 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                     densification_interval = opt.densification_interval
 
                 if iteration > opt.densify_from_iter and iteration % densification_interval == 0:
+                    tqdm.write(f"[ITER {iteration}] Densification")
                     size_threshold = 20 if iteration > opt.opacity_reset_interval else None
                     gaussians.densify_and_prune(opt.densify_grad_threshold, 0., scene.cameras_mean, scene.cameras_extent, size_threshold, radii)
 
-                if (iteration >= opt.prune_from_iter) and \
-                    (iteration < opt.prune_until_iter) and \
-                    (iteration % opt.prune_interval == 0):
-
-                    if iteration == opt.prune_from_iter:
-                        pruning_rate_func = get_pruning_rate_func(
-                            n_gaussians_init=gaussians.get_xyz.shape[0],
-                            target_ratio=0.1,
-                            max_rounds=(opt.prune_until_iter - opt.prune_from_iter)//opt.prune_interval,
-                            decay_power=opt.prune_scheduler_decay_power
-                        )
-                        n_pruning_rounds = 0
-                        iteration_no_prune = 0
-                        last_avg_view_loss = 1.0
-
-                    pruning_rate = pruning_rate_func(
-                        round_idx=n_pruning_rounds,
-                        n_gaussians=gaussians.get_xyz.shape[0],
-                    )
-                    if pruning_rate > 0:
-                        avg_view_loss = reconstruction_detection(scene, gaussians, pipe, background, iteration > opt.refl_from_iter)
-                        print("\n[loss_stamp {}],[per_view_loss {}]".format(last_avg_view_loss, avg_view_loss))
-                        if avg_view_loss < 0.99 * last_avg_view_loss or iteration_no_prune >= opt.prune_interval_maximum:
-                            prune(scene, gaussians, pipe, background, pruning_rate,
-                                iteration > opt.refl_from_iter, iteration)
-                            iteration_no_prune = 0
-                            n_pruning_rounds += 1
-                            last_avg_view_loss = avg_view_loss
-                        else:
-                            iteration_no_prune += opt.prune_interval
-
                 opacity_reset_0 = False
                 if iteration % opt.opacity_reset_interval == 0 or (dataset.white_background and iteration == opt.densify_from_iter):
+                    tqdm.write(f"[ITER {iteration}] Opacity Reset")
                     opacity_reset_0 = True
                     gaussians.reset_opacity()
                 if not opt.no_normal_prop:
@@ -401,6 +383,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
                     if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
                         if not opacity_reset_0:
+                            tqdm.write(f"[ITER {iteration}] Normal Propagation")
                             outside_msk = get_outside_msk()
                             opacity_old = gaussians.get_opacity
                             opac_mask = (opacity_old > 0.9).flatten()
@@ -420,22 +403,9 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                             if opt.opac_lr0_interval > 0 and iteration != normal_prop_until_iter:
                                 gaussians.set_opacity_lr(0.0)
 
-            elif (iteration < opt.prune_until_iter) and (iteration % opt.prune_interval_maximum == 0):
-                pruning_rate = pruning_rate_func(
-                    round_idx=n_pruning_rounds,
-                    n_gaussians=gaussians.get_xyz.shape[0],
-                )
-                if pruning_rate > 0:
-                    avg_view_loss = reconstruction_detection(scene, gaussians, pipe, background, iteration > opt.refl_from_iter)
-                    print("\n[loss_stamp {}],[per_view_loss {}]".format(last_avg_view_loss, avg_view_loss))
-                    if avg_view_loss < 0.99 * last_avg_view_loss:
-                        prune(scene, gaussians, pipe, background, pruning_rate,
-                            iteration > opt.refl_from_iter, iteration)
-                        n_pruning_rounds += 1
-                        last_avg_view_loss = avg_view_loss
-
             if not opt.no_color_prop:
                 if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= color_sabotage_until_iter):
+                    tqdm.write(f"[ITER {iteration}] Color Distorsion")
                     refl = gaussians.get_specular
                     color_mask = (refl > 0.1).flatten()                        
                     outside_msk = get_outside_msk()
@@ -446,7 +416,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             if not opt.no_opac_attn_prop:
                 if iteration % 1000 == 0 and ((opt.feature_rest_from_iter + opt.opac_attenuation_from_iter) < iteration <= color_sabotage_until_iter):
                     opac_att = gaussians.get_opacity_attenuation # [P, 15, 1]
-                    att_mask = (opac_att.abs() > 1e-2).flatten(start_dim=1).any(dim=(1, 2))
+                    att_mask = (opac_att.abs() > 1e-2).flatten(start_dim=1).any(dim=1)
                     outside_msk = get_outside_msk() # [P]
                     if outside_msk is not None:
                         att_mask = torch.logical_or(att_mask, outside_msk)
@@ -465,8 +435,40 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                     gaussians.optimizer.zero_grad(set_to_none = True)
 
             if (iteration in checkpoint_iterations):
-                print("\n[ITER {}] Saving Checkpoint".format(iteration))
+                tqdm.write("\n[ITER {}] Saving Checkpoint".format(iteration))
                 torch.save((gaussians.capture(), iteration), scene.model_path + "/chkpnt" + str(iteration) + ".pth")
+
+            pruning_interval = opt.prune_interval if iteration < densify_until_iteration else opt.prune_interval_maximum
+            count_no_prune = iteration < densify_until_iteration
+            if (iteration >= opt.prune_from_iter) and \
+                (iteration < opt.prune_until_iter) and \
+                (iteration % pruning_interval == 0):
+
+                if iteration == opt.prune_from_iter:
+                    pruning_rate_func = get_pruning_rate_func(
+                        n_gaussians_init=gaussians.get_xyz.shape[0],
+                        target_ratio=0.2,
+                        max_rounds=(opt.prune_until_iter - opt.prune_from_iter)//opt.prune_interval,
+                        decay_power=opt.prune_scheduler_decay_power
+                    )
+                    n_pruning_rounds = 0
+                    iteration_no_prune = 0
+                    last_avg_view_loss = 1.0
+
+                pruning_rate = pruning_rate_func(
+                    round_idx=n_pruning_rounds,
+                    n_gaussians=gaussians.get_xyz.shape[0],
+                )
+                if pruning_rate > 0:
+                    avg_view_loss = reconstruction_detection(scene, gaussians, pipe, background, iteration > opt.refl_from_iter)
+                    if avg_view_loss < 0.99 * last_avg_view_loss or (count_no_prune and iteration_no_prune >= opt.prune_interval_maximum):
+                        prune(scene, gaussians, pipe, background, pruning_rate,
+                            iteration > opt.refl_from_iter, iteration)
+                        iteration_no_prune = 0
+                        n_pruning_rounds += 1
+                        last_avg_view_loss = avg_view_loss
+                    else:
+                        iteration_no_prune += opt.prune_interval
 
 
 def prepare_output_and_logger(args):    

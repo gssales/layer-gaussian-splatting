@@ -448,7 +448,7 @@ renderCUDA(
 
 			depth_between = (depths[collected_id[j]] - last_depth) / (depths[collected_id[j]]*depths[collected_id[j]]);
 			if (layer < K_LAYERS-1 && depth_between >= 0.005f) {
-				if (T_sh >= 0.25f && T_sh < 0.75f) {
+				if (T_sh >= 0.5f && T_sh < 0.85f) {
 					layer++;
 					for (int ch = 0; ch < CHANNELS; ch++) {
 						out_color[layer * H * W * CHANNELS + ch * H * W + pix_id] = C[ch];
