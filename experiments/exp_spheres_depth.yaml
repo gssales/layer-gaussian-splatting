@@ -1,0 +1,11 @@
+ModelParams:
+  source_path: "/mnt/data/ref_real/gardenspheres"
+  depths: "/mnt/data/ref_real/gardenspheres/depths"
+  resolution: 900
+  data_device: "cpu"
+  eval: True
+
+OptimizationParams:
+  no_color_prop: True
+  no_normal_prop: True
+  no_opac_attn_prop: True

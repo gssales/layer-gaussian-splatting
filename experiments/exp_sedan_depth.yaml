@@ -8,3 +8,4 @@ ModelParams:
 OptimizationParams:
   no_color_prop: True
   no_normal_prop: True
+  no_opac_attn_prop: True

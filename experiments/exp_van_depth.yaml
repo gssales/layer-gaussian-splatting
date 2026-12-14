@@ -1,0 +1,11 @@
+ModelParams:
+  source_path: "/mnt/data/rt-splatting/van"
+  depths: "/mnt/data/rt-splatting/van/depths"
+  resolution: 900
+  data_device: "cpu"
+  eval: True
+
+OptimizationParams:
+  no_color_prop: True
+  no_normal_prop: True
+  no_opac_attn_prop: True

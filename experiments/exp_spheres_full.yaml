@@ -1,0 +1,16 @@
+ModelParams:
+  source_path: "/mnt/data/ref_real/gardenspheres"
+  depths: "/mnt/data/ref_real/gardenspheres/depths"
+  resolution: 900
+  data_device: "cpu"
+  eval: True
+
+OptimizationParams:
+  iterations: 60000
+  refl_from_iter: 3000
+  feature_rest_from_iter: 7000
+  longer_prop_iter: 15000
+  lambda_normal: 0.05
+  no_opac_attn_prop: True
+  env_scope_center: [-0.2270, 1.9700, 1.7740]
+  env_scope_radius: 0.974
