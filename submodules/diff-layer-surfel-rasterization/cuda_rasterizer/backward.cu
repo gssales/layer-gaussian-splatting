@@ -152,16 +152,19 @@ renderCUDA(
 	const float4* __restrict__ normal_opacity,
 	const float* __restrict__ transMats,
 	const float* __restrict__ colors,
+	const float* __restrict__ input_ts,
 	const float* __restrict__ depths,
 	const float* __restrict__ final_Ts,
 	const uint32_t* __restrict__ n_contrib,
 	const float* __restrict__ dL_dpixels,
-	const float* __restrict__ dL_depths,
+	const float* __restrict__ dL_dout_ts,
+	const float* __restrict__ dL_dout_extra,
 	float * __restrict__ dL_dtransMat,
 	float3* __restrict__ dL_dmean2D,
 	float* __restrict__ dL_dnormal3D,
 	float* __restrict__ dL_dopacity,
-	float* __restrict__ dL_dcolors)
+	float* __restrict__ dL_dcolors,
+	float* __restrict__ dL_dinput_ts)
 {
 	// We rasterize again. Compute necessary block info.
 	auto block = cg::this_thread_block();
@@ -184,6 +187,7 @@ renderCUDA(
 	__shared__ float2 collected_xy[BLOCK_SIZE];
 	__shared__ float4 collected_normal_opacity[BLOCK_SIZE];
 	__shared__ float collected_colors[C * BLOCK_SIZE];
+	__shared__ float collected_input_ts[NUM_CHANNELS_INPUT_DATA * BLOCK_SIZE];
 	__shared__ float3 collected_Tu[BLOCK_SIZE];
 	__shared__ float3 collected_Tv[BLOCK_SIZE];
 	__shared__ float3 collected_Tw[BLOCK_SIZE];
@@ -201,47 +205,34 @@ renderCUDA(
 
 	float accum_rec[C] = { 0 };
 	float dL_dpixel[C];
-
-#if RENDER_AXUTILITY
-	float dL_dreg;
+	
+	float accum_out_ts_rec[NUM_CHANNELS_INPUT_DATA] = { 0 };
+	float dL_dout_ts_item[NUM_CHANNELS_INPUT_DATA];
+	// // for compute gradient with respect to depth and normal
 	float dL_ddepth;
 	float dL_daccum;
 	float dL_dnormal2D[3];
-	const int median_contributor = inside ? n_contrib[pix_id + H * W] : 0;
-	float dL_dmedian_depth;
-	float dL_dmax_dweight;
-
-	if (inside) {
-		dL_ddepth = dL_depths[DEPTH_OFFSET * H * W + pix_id];
-		dL_daccum = dL_depths[ALPHA_OFFSET * H * W + pix_id];
-		dL_dreg = dL_depths[DISTORTION_OFFSET * H * W + pix_id];
-		for (int i = 0; i < 3; i++) 
-			dL_dnormal2D[i] = dL_depths[(NORMAL_OFFSET + i) * H * W + pix_id];
-
-		dL_dmedian_depth = dL_depths[MIDDEPTH_OFFSET * H * W + pix_id];
-		// dL_dmax_dweight = dL_depths[MEDIAN_WEIGHT_OFFSET * H * W + pix_id];
-	}
-
-	// for compute gradient with respect to depth and normal
-	float last_depth = 0;
-	float last_normal[3] = { 0 };
 	float accum_depth_rec = 0;
 	float accum_alpha_rec = 0;
 	float accum_normal_rec[3] = {0};
-	// for compute gradient with respect to the distortion map
-	const float final_D = inside ? final_Ts[pix_id + H * W] : 0;
-	const float final_D2 = inside ? final_Ts[pix_id + 2 * H * W] : 0;
-	const float final_A = 1 - T_final;
-	float last_dL_dT = 0;
-#endif
-
-	if (inside){
+	
+	if (inside) {
 		for (int i = 0; i < C; i++)
 			dL_dpixel[i] = dL_dpixels[i * H * W + pix_id];
+
+		dL_ddepth = dL_dout_extra[DEPTH_OFFSET * H * W + pix_id];
+		dL_daccum = dL_dout_extra[ALPHA_OFFSET * H * W + pix_id];
+		for (int i = 0; i < 3; i++) 
+			dL_dnormal2D[i] = dL_dout_extra[(NORMAL_OFFSET + i) * H * W + pix_id];
+		for (int i = 0; i < NUM_CHANNELS_INPUT_DATA; i++)
+			dL_dout_ts_item[i] = dL_dout_ts[i * H * W + pix_id];
 	}
 
 	float last_alpha = 0;
 	float last_color[C] = { 0 };
+	float last_depth = 0;
+	float last_normal[3] = { 0 };
+	float last_input_item[NUM_CHANNELS_INPUT_DATA] = { 0 };
 
 	// Gradient of pixel coordinate w.r.t. normalized 
 	// screen-space viewport corrdinates (-1 to 1)
@@ -267,6 +258,8 @@ renderCUDA(
 			for (int i = 0; i < C; i++)
 				collected_colors[i * BLOCK_SIZE + block.thread_rank()] = colors[coll_id * C + i];
 				// collected_depths[block.thread_rank()] = depths[coll_id];
+			for (int i = 0; i < NUM_CHANNELS_INPUT_DATA; i++)
+				collected_input_ts[i * BLOCK_SIZE + block.thread_rank()] = input_ts[coll_id * NUM_CHANNELS_INPUT_DATA + i];
 		}
 		block.sync();
 
@@ -338,37 +331,19 @@ renderCUDA(
 				// many that were affected by this Gaussian.
 				atomicAdd(&(dL_dcolors[global_id * C + ch]), dchannel_dcolor * dL_dchannel);
 			}
-
-			float dL_dz = 0.0f;
-			float dL_dweight = 0;
-#if RENDER_AXUTILITY
-			const float m_d = far_n / (far_n - near_n) * (1 - near_n / c_d);
-			const float dmd_dd = (far_n * near_n) / ((far_n - near_n) * c_d * c_d);
-			if (contributor == median_contributor-1) {
-				dL_dz += dL_dmedian_depth;
-				// dL_dweight += dL_dmax_dweight;
-			}
-#if DETACH_WEIGHT 
-			// if not detached weight, sometimes 
-			// it will bia toward creating extragated 2D Gaussians near front
-			dL_dweight += 0;
-#else
-			dL_dweight += (final_D2 + m_d * m_d * final_A - 2 * m_d * final_D) * dL_dreg;
-#endif
-			dL_dalpha += dL_dweight - last_dL_dT;
-			// propagate the current weight W_{i} to next weight W_{i-1}
-			last_dL_dT = dL_dweight * alpha + (1 - alpha) * last_dL_dT;
-			const float dL_dmd = 2.0f * (T * alpha) * (m_d * final_A - final_D) * dL_dreg;
-			dL_dz += dL_dmd * dmd_dd;
-
+			
+			// DEPTH_OFFSET
 			// Propagate gradients w.r.t ray-splat depths
 			accum_depth_rec = last_alpha * last_depth + (1.f - last_alpha) * accum_depth_rec;
 			last_depth = c_d;
 			dL_dalpha += (c_d - accum_depth_rec) * dL_ddepth;
+
+			// ALPHA_OFFSET
 			// Propagate gradients w.r.t. color ray-splat alphas
 			accum_alpha_rec = last_alpha * 1.0 + (1.f - last_alpha) * accum_alpha_rec;
 			dL_dalpha += (1 - accum_alpha_rec) * dL_daccum;
 
+			// NORMAL_OFFSET
 			// Propagate gradients to per-Gaussian normals
 			for (int ch = 0; ch < 3; ch++) {
 				accum_normal_rec[ch] = last_alpha * last_normal[ch] + (1.f - last_alpha) * accum_normal_rec[ch];
@@ -376,7 +351,17 @@ renderCUDA(
 				dL_dalpha += (normal[ch] - accum_normal_rec[ch]) * dL_dnormal2D[ch];
 				atomicAdd((&dL_dnormal3D[global_id * 3 + ch]), alpha * T * dL_dnormal2D[ch]);
 			}
-#endif
+			
+			for (int i = 0; i < NUM_CHANNELS_INPUT_DATA; i++)
+			{
+				const float input_item = collected_input_ts[i * BLOCK_SIZE + j];
+				accum_out_ts_rec[i] = last_alpha * last_input_item[i] + (1.f - last_alpha) * accum_out_ts_rec[i];
+				last_input_item[i] = input_item;
+				dL_dalpha += (input_item - accum_out_ts_rec[i]) * dL_dout_ts_item[i];
+				atomicAdd(&(dL_dinput_ts[global_id * NUM_CHANNELS_INPUT_DATA + i]), dchannel_dcolor * dL_dout_ts_item[i]);
+			}
+
+			float dL_dz = 0.0f;
 
 			dL_dalpha *= T;
 			// Update last alpha (to be used in the next iteration)
@@ -392,9 +377,7 @@ renderCUDA(
 
 			// Helpful reusable temporary variables
 			const float dL_dG = nor_o.w * dL_dalpha;
-#if RENDER_AXUTILITY
-			dL_dz += alpha * T * dL_ddepth; 
-#endif
+			dL_dz += alpha * T * dL_ddepth;
 
 			if (rho3d <= rho2d) {
 				// Update gradients w.r.t. covariance of Gaussian 3x3 (T)
@@ -698,17 +681,20 @@ void BACKWARD::render(
 	const float2* means2D,
 	const float4* normal_opacity,
 	const float* colors,
+	const float* input_ts,
 	const float* transMats,
 	const float* depths,
 	const float* final_Ts,
 	const uint32_t* n_contrib,
 	const float* dL_dpixels,
-	const float* dL_depths,
+	const float* dL_dout_ts,
+	const float* dL_dout_extra,
 	float * dL_dtransMat,
 	float3* dL_dmean2D,
 	float* dL_dnormal3D,
 	float* dL_dopacity,
-	float* dL_dcolors)
+	float* dL_dcolors,
+	float* dL_dinput_ts)
 {
 	renderCUDA<NUM_CHANNELS> << <grid, block >> >(
 		ranges,
@@ -720,15 +706,18 @@ void BACKWARD::render(
 		normal_opacity,
 		transMats,
 		colors,
+		input_ts,
 		depths,
 		final_Ts,
 		n_contrib,
 		dL_dpixels,
-		dL_depths,
+		dL_dout_ts,
+		dL_dout_extra,
 		dL_dtransMat,
 		dL_dmean2D,
 		dL_dnormal3D,
 		dL_dopacity,
-		dL_dcolors
+		dL_dcolors,
+		dL_dinput_ts
 		);
 }

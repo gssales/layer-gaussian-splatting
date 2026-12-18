@@ -3,6 +3,7 @@ import os
 import numpy as np
 import torch
 import nvdiffrast.torch as dr
+from torch.nn import functional as F
 
 def saturate_dot(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     return (a * b).sum(dim=-1, keepdim=True).clamp(min=1e-4, max=1.0)
@@ -13,6 +14,58 @@ def get_brdf_lut() -> torch.Tensor:
         np.fromfile(brdf_lut_path, dtype=np.float32).reshape(1, 256, 256, 2)
     )
     return brdf_lut
+
+def get_material_weights(
+    normal,
+    view_dir,
+    roughness,
+    metallicity,
+    transmission,
+    base_color,
+    brdf_lut
+):
+    # normal:       [P, 3]
+    # view_dir:     [P, 3]
+    # roughness:    [P, 1]
+    # metallicity:  [P, 1]
+    # transmission: [P, 1]
+    # base_color:   [P, 3]
+
+    normal = F.normalize(normal, dim=-1)
+    view_dir = F.normalize(view_dir, dim=-1)
+
+    NdotV = (normal * view_dir).sum(
+        dim=-1, keepdim=True
+    ).abs().clamp(0, 1)
+
+    uv = torch.cat(
+        [NdotV, roughness.clamp(0, 1)], dim=-1
+    ).reshape(1, -1, 1, 2)
+
+    # [P, 2]
+    fg = dr.texture(
+        brdf_lut,
+        uv.contiguous(),
+        filter_mode="linear",
+        boundary_mode="clamp"
+    ).reshape(-1, 2)
+
+    A = fg[:, 0:1]
+    B = fg[:, 1:2]
+
+    # Integrated reflectance
+    rho_d = (0.04 * A + B).clamp(0, 1)
+    rho_m = (base_color * A + B).clamp(0, 1)
+
+    # Material weights
+    w_r = (1 - metallicity) * rho_d + metallicity * rho_m
+
+    w_d = (1 - metallicity) * (1 - rho_d) * (1 - transmission)
+
+    w_t = (1 - metallicity) * (1 - rho_d) * transmission
+
+    return w_r, w_d, w_t
+
 
 def get_brdf_reflectance(
     brdf_lut: torch.Tensor,

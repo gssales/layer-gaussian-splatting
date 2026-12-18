@@ -262,6 +262,7 @@ renderCUDA(
 	float focal_x, float focal_y,
 	const float2* __restrict__ points_xy_image,
 	const float* __restrict__ features,
+	const float* __restrict__ input_ts,
 	const float* __restrict__ transMats,
 	const float* __restrict__ depths,
 	const float4* __restrict__ normal_opacity,
@@ -269,7 +270,8 @@ renderCUDA(
 	uint32_t* __restrict__ n_contrib,
 	const float* __restrict__ bg_color,
 	float* __restrict__ out_color,
-	float* __restrict__ out_others)
+	float* __restrict__ out_ts,
+	float* __restrict__ out_extra)
 {
 	// Identify current tile and associated min/max pixel range.
 	auto block = cg::this_thread_block();
@@ -303,20 +305,8 @@ renderCUDA(
 	uint32_t contributor = 0;
 	uint32_t last_contributor = 0;
 	float C[CHANNELS] = { 0 };
-
-
-#if RENDER_AXUTILITY
-	// render axutility ouput
-	float N[3] = {0};
-	float D = { 0 };
-	float M1 = {0};
-	float M2 = {0};
-	float distortion = {0};
-	float median_depth = {0};
-	// float median_weight = {0};
-	float median_contributor = {-1};
-
-#endif
+	float out_data[NUM_CHANNELS_INPUT_DATA] = { 0 };
+	float extra_data[NUM_CHANNELS_EXTRA_DATA] = { 0 };
 
 	// Iterate over batches until all done or range is complete
 	for (int i = 0; i < rounds; i++, toDo -= BLOCK_SIZE)
@@ -394,28 +384,19 @@ renderCUDA(
 			}
 
 			float w = alpha * T;
-#if RENDER_AXUTILITY
-			// Render depth distortion map
-			// Efficient implementation of distortion loss, see 2DGS' paper appendix.
-			float A = 1-T;
-			float m = far_n / (far_n - near_n) * (1 - near_n / depth);
-			distortion += (m * m * A + M2 - 2 * m * M1) * w;
-			D  += depth * w;
-			M1 += m * w;
-			M2 += m * m * w;
-
-			if (T > 0.5) {
-				median_depth = depth;
-				// median_weight = w;
-				median_contributor = contributor;
-			}
-			// Render normal map
-			for (int ch=0; ch<3; ch++) N[ch] += normal[ch] * w;
-#endif
 
 			// Eq. (3) from 3D Gaussian splatting paper.
 			for (int ch = 0; ch < CHANNELS; ch++)
 				C[ch] += features[collected_id[j] * CHANNELS + ch] * w;
+				
+			extra_data[DEPTH_OFFSET] += depth * w;
+			for (int ch = 0; ch < 3; ch++) 
+				extra_data[NORMAL_OFFSET + ch] += normal[ch] * w;
+
+			for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++) {
+				out_data[ch] += input_ts[collected_id[j] * NUM_CHANNELS_INPUT_DATA + ch] * w;
+			}
+
 			T = test_T;
 
 			// Keep track of last range entry to update this
@@ -433,17 +414,12 @@ renderCUDA(
 		for (int ch = 0; ch < CHANNELS; ch++)
 			out_color[ch * H * W + pix_id] = C[ch] + T * bg_color[ch];
 
-#if RENDER_AXUTILITY
-		n_contrib[pix_id + H * W] = median_contributor;
-		final_T[pix_id + H * W] = M1;
-		final_T[pix_id + 2 * H * W] = M2;
-		out_others[pix_id + DEPTH_OFFSET * H * W] = D;
-		out_others[pix_id + ALPHA_OFFSET * H * W] = 1 - T;
-		for (int ch=0; ch<3; ch++) out_others[pix_id + (NORMAL_OFFSET+ch) * H * W] = N[ch];
-		out_others[pix_id + MIDDEPTH_OFFSET * H * W] = median_depth;
-		out_others[pix_id + DISTORTION_OFFSET * H * W] = distortion;
-		// out_others[pix_id + MEDIAN_WEIGHT_OFFSET * H * W] = median_weight;
-#endif
+		extra_data[ALPHA_OFFSET] = 1 - T;
+		for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
+			out_extra[ch * H * W + pix_id] = extra_data[ch];
+
+		for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
+			out_ts[ch * H * W + pix_id] = out_data[ch];
 	}
 }
 
@@ -455,6 +431,7 @@ void FORWARD::render(
 	float focal_x, float focal_y,
 	const float2* means2D,
 	const float* colors,
+	const float* input_ts,
 	const float* transMats,
 	const float* depths,
 	const float4* normal_opacity,
@@ -462,7 +439,8 @@ void FORWARD::render(
 	uint32_t* n_contrib,
 	const float* bg_color,
 	float* out_color,
-	float* out_others)
+	float* out_ts,
+	float* out_extra)
 {
 	renderCUDA<NUM_CHANNELS> << <grid, block >> > (
 		ranges,
@@ -471,6 +449,7 @@ void FORWARD::render(
 		focal_x, focal_y,
 		means2D,
 		colors,
+		input_ts,
 		transMats,
 		depths,
 		normal_opacity,
@@ -478,7 +457,8 @@ void FORWARD::render(
 		n_contrib,
 		bg_color,
 		out_color,
-		out_others);
+		out_ts,
+		out_extra);
 }
 
 void FORWARD::preprocess(int P, int D, int M,

@@ -88,7 +88,9 @@ class OptimizationParams(ParamGroup):
         self.feature_lr = 0.0025
         self.opacity_lr = 0.05
         self.specular_lr = 0.006
+        self.metallicity_lr = 0.006
         self.roughness_lr = 0.01
+        self.transmission_lr = 0.01
         self.scaling_lr = 0.005
         self.rotation_lr = 0.001
         self.envmap_lr = 0.05

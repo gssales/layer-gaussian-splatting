@@ -31,16 +31,19 @@ namespace BACKWARD
 		const float4* normal_opacity,
 		const float* transMats,
 		const float* colors,
+		const float* input_ts,
 		const float* depths,
 		const float* final_Ts,
 		const uint32_t* n_contrib,
 		const float* dL_dpixels,
-		const float* dL_depths,
+		const float* dL_dout_ts,
+		const float* dL_dout_extra,
 		float * dL_dtransMat,
 		float3* dL_dmean2D,
 		float* dL_dnormal3D,
 		float* dL_dopacity,
-		float* dL_dcolors);
+		float* dL_dcolors,
+		float* dL_dinput_ts);
 
 	void preprocess(
 		int P, int D, int M,

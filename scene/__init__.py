@@ -14,17 +14,19 @@ import random
 import json
 
 import torch
+from typing import Union
 from utils.system_utils import searchForMaxIteration
 from scene.dataset_readers import sceneLoadTypeCallbacks
 from scene.gaussian_model import GaussianModel
+from scene.gaussian_surfel_model import GaussianSurfelModel
 from arguments import ModelParams
 from utils.camera_utils import cameraList_from_camInfos, camera_to_JSON
 
 class Scene:
 
-    gaussians : GaussianModel
+    gaussians : Union[GaussianModel, GaussianSurfelModel]
 
-    def __init__(self, args : ModelParams, gaussians : GaussianModel, load_iteration=None, shuffle=True, resolution_scales=[1.0], skip_images = False):
+    def __init__(self, args : ModelParams, gaussians : Union[GaussianModel, GaussianSurfelModel], load_iteration=None, shuffle=True, resolution_scales=[1.0], skip_images = False):
         """b
         :param path: Path to colmap scene main folder.
         """
