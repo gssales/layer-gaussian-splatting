@@ -153,6 +153,7 @@ renderCUDA(
 	const float* __restrict__ transMats,
 	const float* __restrict__ colors,
 	const float* __restrict__ input_ts,
+	const float* __restrict__ materials,
 	const float* __restrict__ depths,
 	const float* __restrict__ final_Ts,
 	const uint32_t* __restrict__ n_contrib,
@@ -164,7 +165,8 @@ renderCUDA(
 	float* __restrict__ dL_dnormal3D,
 	float* __restrict__ dL_dopacity,
 	float* __restrict__ dL_dcolors,
-	float* __restrict__ dL_dinput_ts)
+	float* __restrict__ dL_dinput_ts,
+	float* __restrict__ dL_dmaterials)
 {
 	// We rasterize again. Compute necessary block info.
 	auto block = cg::this_thread_block();
@@ -188,6 +190,7 @@ renderCUDA(
 	__shared__ float4 collected_normal_opacity[BLOCK_SIZE];
 	__shared__ float collected_colors[C * BLOCK_SIZE];
 	__shared__ float collected_input_ts[NUM_CHANNELS_INPUT_DATA * BLOCK_SIZE];
+	__shared__ float collected_materials[5 * BLOCK_SIZE];
 	__shared__ float3 collected_Tu[BLOCK_SIZE];
 	__shared__ float3 collected_Tv[BLOCK_SIZE];
 	__shared__ float3 collected_Tw[BLOCK_SIZE];
@@ -197,47 +200,35 @@ renderCUDA(
 	// product of all (1 - alpha) factors. 
 	const float T_final = inside ? final_Ts[pix_id] : 0;
 	float T = T_final;
+	const float T_geom_final = inside ? final_Ts[H * W + pix_id] : 0;
+	float T_geom = T_geom_final;
 
 	// We start from the back. The ID of the last contributing
 	// Gaussian is known from each pixel from the forward.
 	uint32_t contributor = toDo;
 	const int last_contributor = inside ? n_contrib[pix_id] : 0;
+	const int last_geom_contributor = inside ? n_contrib[H * W + pix_id] : 0;
 
-	float accum_rec[C] = { 0 };
-	float dL_dpixel[C];
-	
-	float accum_out_ts_rec[NUM_CHANNELS_INPUT_DATA] = { 0 };
-	float dL_dout_ts_item[NUM_CHANNELS_INPUT_DATA];
-	// // for compute gradient with respect to depth and normal
-	float dL_ddepth;
-	float dL_daccum;
-	float dL_dnormal2D[3];
-	float accum_depth_rec = 0;
-	float accum_alpha_rec = 0;
-	float accum_normal_rec[3] = {0};
+	float dL_dT = 0.0f;
+	float dL_dT_geom = 0.0f;
+
+	float dL_dpixel[C] = { 0 };
+	float dL_dout_ts_item[NUM_CHANNELS_INPUT_DATA] = { 0 };
+	float dL_dextra[NUM_CHANNELS_EXTRA_DATA] = { 0 };
 	
 	if (inside) {
-		for (int i = 0; i < C; i++)
-			dL_dpixel[i] = dL_dpixels[i * H * W + pix_id];
+    for (int ch = 0; ch < C; ch++)
+    {
+			dL_dpixel[ch] = dL_dpixels[ch * H * W + pix_id];
+			dL_dT += dL_dpixel[ch] * bg_color[ch];
+    }
 
-		dL_ddepth = dL_dout_extra[DEPTH_OFFSET * H * W + pix_id];
-		dL_daccum = dL_dout_extra[ALPHA_OFFSET * H * W + pix_id];
-		for (int i = 0; i < 3; i++) 
-			dL_dnormal2D[i] = dL_dout_extra[(NORMAL_OFFSET + i) * H * W + pix_id];
-		for (int i = 0; i < NUM_CHANNELS_INPUT_DATA; i++)
-			dL_dout_ts_item[i] = dL_dout_ts[i * H * W + pix_id];
+    for (int ch = 0; ch < NUM_CHANNELS_EXTRA_DATA; ch++)
+			dL_dextra[ch] = dL_dout_extra[ch * H * W + pix_id];
+
+    for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
+			dL_dout_ts_item[ch] = dL_dout_ts[ch * H * W + pix_id];
 	}
-
-	float last_alpha = 0;
-	float last_color[C] = { 0 };
-	float last_depth = 0;
-	float last_normal[3] = { 0 };
-	float last_input_item[NUM_CHANNELS_INPUT_DATA] = { 0 };
-
-	// Gradient of pixel coordinate w.r.t. normalized 
-	// screen-space viewport corrdinates (-1 to 1)
-	const float ddelx_dx = 0.5 * W;
-	const float ddely_dy = 0.5 * H;
 
 	// Traverse all Gaussians
 	for (int i = 0; i < rounds; i++, toDo -= BLOCK_SIZE)
@@ -260,6 +251,8 @@ renderCUDA(
 				// collected_depths[block.thread_rank()] = depths[coll_id];
 			for (int i = 0; i < NUM_CHANNELS_INPUT_DATA; i++)
 				collected_input_ts[i * BLOCK_SIZE + block.thread_rank()] = input_ts[coll_id * NUM_CHANNELS_INPUT_DATA + i];
+			for (int i = 0; i < 5; i++)
+				collected_materials[i * BLOCK_SIZE + block.thread_rank()] = materials[coll_id * 5 + i];
 		}
 		block.sync();
 
@@ -305,79 +298,167 @@ renderCUDA(
 				continue;
 
 			const float G = exp(power);
-			const float alpha = min(0.99f, opa * G);
-			if (alpha < 1.0f / 255.0f)
+			const float a = min(0.99f, opa * G);
+			if (a < 1.0f / 255.0f)
 				continue;
 
-			T = T / (1.f - alpha);
-			const float dchannel_dcolor = alpha * T;
-			const float w = alpha * T;
-			// Propagate gradients to per-Gaussian colors and keep
-			// gradients w.r.t. alpha (blending factor for a Gaussian/pixel
-			// pair).
-			float dL_dalpha = 0.0f;
+			// Material weights
+			const float w_r[3] = {
+				collected_materials[0 * BLOCK_SIZE + j],
+				collected_materials[1 * BLOCK_SIZE + j],
+				collected_materials[2 * BLOCK_SIZE + j]
+			};
+
+			const float w_d     = collected_materials[3 * BLOCK_SIZE + j];
+			const float w_trans = collected_materials[4 * BLOCK_SIZE + j];
+
+			const float alpha = a * (1.0f - w_trans);
+
+			T = T / (1.0f - alpha);
+			
+			bool geom_active = contributor < last_geom_contributor;
+			if (geom_active)
+				T_geom /= (1.0f - a);
+
+			float w = a * T;
+			float w_alpha = alpha * T;
+			float w_diff = w * w_d;
+
+			float w_geom = geom_active ? a * T_geom : 0.0f;
+
 			const int global_id = collected_id[j];
+
+			// --------------------------------------------------
+			// Gradients w.r.t. optical accumulation weights
+			// --------------------------------------------------
+
+			float dL_dw_alpha = dL_dextra[ALPHA_OFFSET];
+			float dL_dw_diff = 0.0f;
+			float dL_dw = 0.0f;
+
+			// Base color and diffuse
 			for (int ch = 0; ch < C; ch++)
 			{
 				const float c = collected_colors[ch * BLOCK_SIZE + j];
-				// Update last color (to be used in the next iteration)
-				accum_rec[ch] = last_alpha * last_color[ch] + (1.f - last_alpha) * accum_rec[ch];
-				last_color[ch] = c;
 
-				const float dL_dchannel = dL_dpixel[ch];
-				dL_dalpha += (c - accum_rec[ch]) * dL_dchannel;
-				// Update the gradients w.r.t. color of the Gaussian. 
-				// Atomic, since this pixel is just one of potentially
-				// many that were affected by this Gaussian.
-				atomicAdd(&(dL_dcolors[global_id * C + ch]), dchannel_dcolor * dL_dchannel);
+				const float grad_color = dL_dpixel[ch];
+				const float grad_diffuse = dL_dextra[DIFFUSE_OFFSET + ch];
+
+				dL_dw_alpha += c * grad_color;
+				dL_dw_diff += c * grad_diffuse;
+
+				// Gradient w.r.t. Gaussian color
+				atomicAdd(
+					&dL_dcolors[global_id * C + ch],
+					w_alpha * grad_color + w_diff * grad_diffuse
+				);
 			}
-			
-			// DEPTH_OFFSET
-			// Propagate gradients w.r.t ray-splat depths
-			accum_depth_rec = last_alpha * last_depth + (1.f - last_alpha) * accum_depth_rec;
-			last_depth = c_d;
-			dL_dalpha += (c_d - accum_depth_rec) * dL_ddepth;
 
-			// ALPHA_OFFSET
-			// Propagate gradients w.r.t. color ray-splat alphas
-			accum_alpha_rec = last_alpha * 1.0 + (1.f - last_alpha) * accum_alpha_rec;
-			dL_dalpha += (1 - accum_alpha_rec) * dL_daccum;
-
-			// NORMAL_OFFSET
-			// Propagate gradients to per-Gaussian normals
-			for (int ch = 0; ch < 3; ch++) {
-				accum_normal_rec[ch] = last_alpha * last_normal[ch] + (1.f - last_alpha) * accum_normal_rec[ch];
-				last_normal[ch] = normal[ch];
-				dL_dalpha += (normal[ch] - accum_normal_rec[ch]) * dL_dnormal2D[ch];
-				atomicAdd((&dL_dnormal3D[global_id * 3 + ch]), alpha * T * dL_dnormal2D[ch]);
-			}
-			
-			for (int i = 0; i < NUM_CHANNELS_INPUT_DATA; i++)
+			// Reflectance
+			for (int ch = 0; ch < 3; ch++)
 			{
-				const float input_item = collected_input_ts[i * BLOCK_SIZE + j];
-				accum_out_ts_rec[i] = last_alpha * last_input_item[i] + (1.f - last_alpha) * accum_out_ts_rec[i];
-				last_input_item[i] = input_item;
-				dL_dalpha += (input_item - accum_out_ts_rec[i]) * dL_dout_ts_item[i];
-				atomicAdd(&(dL_dinput_ts[global_id * NUM_CHANNELS_INPUT_DATA + i]), dchannel_dcolor * dL_dout_ts_item[i]);
+				const float grad_refl = dL_dextra[REFLECTANCE_OFFSET + ch];
+
+				dL_dw += w_r[ch] * grad_refl;
+
+				// Gradient w.r.t. RGB reflectance weights
+				atomicAdd(
+					&dL_dmaterials[global_id * 5 + ch],
+					w * grad_refl
+				);
+			}
+	
+			// w_diff = w * w_d
+			dL_dw += w_d * dL_dw_diff;
+
+			// Gradient w.r.t. diffuse material weight
+			atomicAdd(
+				&dL_dmaterials[global_id * 5 + 3],
+				w * dL_dw_diff
+			);
+
+			// --------------------------------------------------
+			// Gradients w.r.t. geometric accumulation weight
+			// --------------------------------------------------
+
+			float dL_dw_geom = 0.0f;
+
+			// Direct depth gradient
+			const float dL_dz = w_geom * dL_dextra[DEPTH_OFFSET];
+			if (geom_active)
+			{
+				// Depth and normalization weight
+				dL_dw_geom += c_d * dL_dextra[DEPTH_OFFSET];
+				dL_dw_geom += dL_dextra[WEIGHT_OFFSET];
+
+				// Normal
+				for (int ch = 0; ch < 3; ch++)
+				{
+					const float grad_normal = dL_dextra[NORMAL_OFFSET + ch];
+
+					dL_dw_geom += normal[ch] * grad_normal;
+
+					atomicAdd(
+						&dL_dnormal3D[global_id * 3 + ch],
+						w_geom * grad_normal
+					);
+				}
+
+				// Additional input attributes
+				for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
+				{
+					const float input_item = collected_input_ts[ch * BLOCK_SIZE + j];
+
+					const float grad_item = dL_dout_ts_item[ch];
+
+					dL_dw_geom += input_item * grad_item;
+
+					atomicAdd(
+						&dL_dinput_ts[global_id * NUM_CHANNELS_INPUT_DATA + ch],
+						w_geom * grad_item
+					);
+				}
 			}
 
-			float dL_dz = 0.0f;
+			// --------------------------------------------------
+			// Optical and geometric transmittance backward
+			// --------------------------------------------------
 
-			dL_dalpha *= T;
-			// Update last alpha (to be used in the next iteration)
-			last_alpha = alpha;
+			// Gradient w.r.t. effective optical alpha
+			const float dL_dalpha = T * (dL_dw_alpha - dL_dT);
 
-			// Account for fact that alpha also influences how much of
-			// the background color is added if nothing left to blend
-			float bg_dot_dpixel = 0;
-			for (int i = 0; i < C; i++)
-				bg_dot_dpixel += bg_color[i] * dL_dpixel[i];
-			dL_dalpha += (-T_final / (1.f - alpha)) * bg_dot_dpixel;
+			// Gradient w.r.t. Gaussian coverage
+			float dL_da = T * dL_dw + (1.0f - w_trans) * dL_dalpha;
 
+			if (geom_active)
+			{
+				dL_da += T_geom * (dL_dw_geom - dL_dT_geom);
+			}
 
-			// Helpful reusable temporary variables
-			const float dL_dG = nor_o.w * dL_dalpha;
-			dL_dz += alpha * T * dL_ddepth;
+			// Gradient w.r.t. transmission material weight
+			atomicAdd(
+				&dL_dmaterials[global_id * 5 + 4],
+				-a * dL_dalpha
+			);
+
+			// Update optical transmittance gradient
+			dL_dT = dL_dT * (1.0f - alpha) + alpha * dL_dw_alpha + a * dL_dw;
+
+			// Update geometric transmittance gradient
+			if (geom_active)
+			{
+				dL_dT_geom = dL_dT_geom * (1.0f - a) + a * dL_dw_geom;
+			}
+
+			// --------------------------------------------------
+			// Gaussian coverage gradients
+			// --------------------------------------------------
+
+			// Derivative of the coverage clamp
+			const float coverage_grad = (opa * G < 0.99f) ? dL_da : 0.0f;
+
+			// Gradient w.r.t. Gaussian falloff
+			const float dL_dG = opa * coverage_grad;
 
 			if (rho3d <= rho2d) {
 				// Update gradients w.r.t. covariance of Gaussian 3x3 (T)
@@ -423,7 +504,7 @@ renderCUDA(
 			}
 
 			// Update gradients w.r.t. opacity of the Gaussian
-			atomicAdd(&(dL_dopacity[global_id]), G * dL_dalpha);
+			atomicAdd(&(dL_dopacity[global_id]), G * coverage_grad);
 		}
 	}
 }
@@ -682,6 +763,7 @@ void BACKWARD::render(
 	const float4* normal_opacity,
 	const float* colors,
 	const float* input_ts,
+	const float* materials,
 	const float* transMats,
 	const float* depths,
 	const float* final_Ts,
@@ -694,7 +776,8 @@ void BACKWARD::render(
 	float* dL_dnormal3D,
 	float* dL_dopacity,
 	float* dL_dcolors,
-	float* dL_dinput_ts)
+	float* dL_dinput_ts,
+	float* dL_dmaterials)
 {
 	renderCUDA<NUM_CHANNELS> << <grid, block >> >(
 		ranges,
@@ -707,6 +790,7 @@ void BACKWARD::render(
 		transMats,
 		colors,
 		input_ts,
+		materials,
 		depths,
 		final_Ts,
 		n_contrib,
@@ -718,6 +802,7 @@ void BACKWARD::render(
 		dL_dnormal3D,
 		dL_dopacity,
 		dL_dcolors,
-		dL_dinput_ts
+		dL_dinput_ts,
+		dL_dmaterials
 		);
 }

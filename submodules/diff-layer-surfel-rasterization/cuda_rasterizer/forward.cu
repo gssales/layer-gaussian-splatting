@@ -263,6 +263,7 @@ renderCUDA(
 	const float2* __restrict__ points_xy_image,
 	const float* __restrict__ features,
 	const float* __restrict__ input_ts,
+	const float* __restrict__ materials,
 	const float* __restrict__ transMats,
 	const float* __restrict__ depths,
 	const float4* __restrict__ normal_opacity,
@@ -296,17 +297,28 @@ renderCUDA(
 	__shared__ int collected_id[BLOCK_SIZE];
 	__shared__ float2 collected_xy[BLOCK_SIZE];
 	__shared__ float4 collected_normal_opacity[BLOCK_SIZE];
+	__shared__ float collected_materials[5 * BLOCK_SIZE];
 	__shared__ float3 collected_Tu[BLOCK_SIZE];
 	__shared__ float3 collected_Tv[BLOCK_SIZE];
 	__shared__ float3 collected_Tw[BLOCK_SIZE];
 
 	// Initialize helper variables
 	float T = 1.0f;
+	float T_geom = 1.0f;
 	uint32_t contributor = 0;
 	uint32_t last_contributor = 0;
+	uint32_t last_geom_contributor = 0;
 	float C[CHANNELS] = { 0 };
 	float out_data[NUM_CHANNELS_INPUT_DATA] = { 0 };
 	float extra_data[NUM_CHANNELS_EXTRA_DATA] = { 0 };
+	
+	// Initialize auxiliary buffers for this pixel. If this pixel is not valid, these will not be used.
+	if (inside) {
+		final_T[pix_id] = 0.0f;
+		final_T[H * W + pix_id] = 0.0f;
+		n_contrib[pix_id] = -1;
+		n_contrib[H * W + pix_id] = -1;
+	}
 
 	// Iterate over batches until all done or range is complete
 	for (int i = 0; i < rounds; i++, toDo -= BLOCK_SIZE)
@@ -327,6 +339,8 @@ renderCUDA(
 			collected_Tu[block.thread_rank()] = {transMats[9 * coll_id+0], transMats[9 * coll_id+1], transMats[9 * coll_id+2]};
 			collected_Tv[block.thread_rank()] = {transMats[9 * coll_id+3], transMats[9 * coll_id+4], transMats[9 * coll_id+5]};
 			collected_Tw[block.thread_rank()] = {transMats[9 * coll_id+6], transMats[9 * coll_id+7], transMats[9 * coll_id+8]};
+			for (int i = 0; i < 5; i++)
+				collected_materials[i * BLOCK_SIZE + block.thread_rank()] = materials[coll_id * 5 + i];
 		}
 		block.sync();
 
@@ -369,32 +383,66 @@ renderCUDA(
 			if (power > 0.0f)
 				continue;
 
-			// Eq. (2) from 3D Gaussian splatting paper.
-			// Obtain alpha by multiplying with Gaussian opacity
-			// and its exponential falloff from mean.
-			// Avoid numerical instabilities (see paper appendix). 
-			float alpha = min(0.99f, opa * exp(power));
-			if (alpha < 1.0f / 255.0f)
+			// Gaussian coverage
+			float a = min(0.99f, opa * exp(power));
+			if (a < 1.0f / 255.0f)
 				continue;
-			float test_T = T * (1 - alpha);
+
+			// Material weights
+			const float w_r[3] = {
+				collected_materials[0 * BLOCK_SIZE + j],
+				collected_materials[1 * BLOCK_SIZE + j],
+				collected_materials[2 * BLOCK_SIZE + j]
+			};
+
+			const float w_d     = collected_materials[3 * BLOCK_SIZE + j];
+			const float w_trans = collected_materials[4 * BLOCK_SIZE + j];
+
+			// Effective optical opacity
+			float alpha = a * (1.0f - w_trans);
+
+			// Remaining optical transmittance
+			float test_T = T * (1.0f - alpha);
+
 			if (test_T < 0.0001f)
 			{
 				done = true;
 				continue;
 			}
 
-			float w = alpha * T;
+			// Optical contribution weights
+			float w = a * T;
+			float w_alpha = alpha * T;
+			float w_diff = w * w_d;
 
 			// Eq. (3) from 3D Gaussian splatting paper.
 			for (int ch = 0; ch < CHANNELS; ch++)
-				C[ch] += features[collected_id[j] * CHANNELS + ch] * w;
+				C[ch] += features[collected_id[j] * CHANNELS + ch] * w_alpha;
 				
-			extra_data[DEPTH_OFFSET] += depth * w;
+			extra_data[ALPHA_OFFSET] += w_alpha;
 			for (int ch = 0; ch < 3; ch++) 
-				extra_data[NORMAL_OFFSET + ch] += normal[ch] * w;
+				extra_data[REFLECTANCE_OFFSET + ch] += w_r[ch] * w;
+			for (int ch = 0; ch < CHANNELS; ch++)
+				extra_data[DIFFUSE_OFFSET + ch] += features[collected_id[j] * CHANNELS + ch] * w_diff;
 
-			for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++) {
-				out_data[ch] += input_ts[collected_id[j] * NUM_CHANNELS_INPUT_DATA + ch] * w;
+			if (T_geom > 0.0001f)
+			{
+				// Geometric contribution weight
+				float w_geom = a * T_geom;
+
+				extra_data[DEPTH_OFFSET] += depth * w_geom;
+
+				for (int ch = 0; ch < 3; ch++)
+					extra_data[NORMAL_OFFSET + ch] += normal[ch] * w_geom;
+
+				extra_data[WEIGHT_OFFSET] += w_geom;
+
+				for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
+					out_data[ch] += input_ts[collected_id[j] * NUM_CHANNELS_INPUT_DATA + ch] * w_geom;
+
+				T_geom *= (1.0f - a);
+
+				last_geom_contributor = contributor;
 			}
 
 			T = test_T;
@@ -410,12 +458,13 @@ renderCUDA(
 	if (inside)
 	{
 		final_T[pix_id] = T;
+		final_T[H * W + pix_id] = T_geom;
 		n_contrib[pix_id] = last_contributor;
+		n_contrib[H * W + pix_id] = last_geom_contributor;
 		for (int ch = 0; ch < CHANNELS; ch++)
 			out_color[ch * H * W + pix_id] = C[ch] + T * bg_color[ch];
 
-		extra_data[ALPHA_OFFSET] = 1 - T;
-		for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
+		for (int ch = 0; ch < NUM_CHANNELS_EXTRA_DATA; ch++)
 			out_extra[ch * H * W + pix_id] = extra_data[ch];
 
 		for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
@@ -432,6 +481,7 @@ void FORWARD::render(
 	const float2* means2D,
 	const float* colors,
 	const float* input_ts,
+	const float* materials,
 	const float* transMats,
 	const float* depths,
 	const float4* normal_opacity,
@@ -450,6 +500,7 @@ void FORWARD::render(
 		means2D,
 		colors,
 		input_ts,
+		materials,
 		transMats,
 		depths,
 		normal_opacity,

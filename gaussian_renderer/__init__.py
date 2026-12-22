@@ -15,7 +15,7 @@ import math
 from diff_gaussian_rasterization import GaussianRasterizationSettings as GSRasterSettings, GaussianRasterizer as GSRasterizer
 from diff_layer_surfel_rasterization import GaussianRasterizationSettings as SurfelRasterizationSettings, GaussianRasterizer as SurfelRasterizer
 from diff_layer_gaussian_rasterization import GaussianRasterizationSettings, GaussianRasterizer
-from scene.brdf import get_brdf_reflectance, get_material_weights
+from scene.brdf import get_brdf_reflectance, get_material_weights, get_material_weights_view_consistent
 from scene.cameras import Camera
 from scene.gaussian_model import GaussianModel
 from scene.gaussian_surfel_model import GaussianSurfelModel
@@ -360,14 +360,14 @@ def render_surfel(viewpoint_camera: Camera, pc : GaussianSurfelModel, pipe, bg_c
         dim=-1
     )
 
-    base_colors = pc.get_features_dc
+    base_colors = pc.get_features_dc.squeeze(1)
     metallicity = pc.get_metallicity
     roughness = pc.get_roughness
     transmission = pc.get_transmission
     input_data = torch.cat([metallicity, roughness, transmission], dim=1)
 
     w_r, w_d, w_t = get_material_weights(normals, view_dir, roughness, metallicity, transmission, base_colors, pc.get_brdf_lut)
-    material_weights = torch.cat([w_r, w_d, w_t], dim=1)
+    material_weights = torch.cat([w_r, w_d, w_t], dim=1).contiguous()
 
     # Rasterize visible Gaussians to image, obtain their radii (on screen).
     rendered_image, output_ts, extra_ts, radii = rasterizer(
@@ -377,6 +377,7 @@ def render_surfel(viewpoint_camera: Camera, pc : GaussianSurfelModel, pipe, bg_c
         colors_precomp = colors_precomp,
         input_ts = input_data,
         opacities = opacity,
+        materials = material_weights,
         scales = scales,
         rotations = rotations,
         cov3D_precomp = cov3D_precomp)
@@ -385,7 +386,10 @@ def render_surfel(viewpoint_camera: Camera, pc : GaussianSurfelModel, pipe, bg_c
 
     depth_map = extra_ts[0:1]
     alpha_map = extra_ts[1:2] # [1,H,W]
-    normal_map = extra_ts[2:5]
+    normal_map = extra_ts[2:5] # [3,H,W]
+    reflectance = extra_ts[5:8] # [3,H,W]
+    diffuse = extra_ts[8:11] # [3,H,W]
+    weights = extra_ts[11:12]
     metallic_map = output_ts[0:1]
     roughness_map = output_ts[1:2]
     transmission_map = output_ts[2:3]
@@ -404,7 +408,10 @@ def render_surfel(viewpoint_camera: Camera, pc : GaussianSurfelModel, pipe, bg_c
         "normal_map": normal_map,
         "metallic_map": metallic_map,
         "roughness_map": roughness_map,
-        "transmission_map": transmission_map
+        "transmission_map": transmission_map,
+        "diffuse": diffuse,
+        "reflectance": reflectance,
+        "weights": weights
     }
     
     return out

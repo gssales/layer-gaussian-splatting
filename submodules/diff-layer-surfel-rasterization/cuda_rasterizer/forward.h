@@ -59,6 +59,7 @@ namespace FORWARD
 		const float2* points_xy_image,
 		const float* features,
 		const float* input_ts,
+		const float* materials,
 		const float* transMats,
 		const float* depths,
 		const float4* normal_opacity,

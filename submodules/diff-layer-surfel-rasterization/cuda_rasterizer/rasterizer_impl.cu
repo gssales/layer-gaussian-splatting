@@ -172,8 +172,8 @@ CudaRasterizer::GeometryState CudaRasterizer::GeometryState::fromChunk(char*& ch
 CudaRasterizer::ImageState CudaRasterizer::ImageState::fromChunk(char*& chunk, size_t N)
 {
 	ImageState img;
-	obtain(chunk, img.accum_alpha, N, 128);
-	obtain(chunk, img.n_contrib, N, 128);
+	obtain(chunk, img.accum_alpha, N * 2, 128); // two T accum
+	obtain(chunk, img.n_contrib, N * 2, 128);
 	obtain(chunk, img.ranges, N, 128);
 	return img;
 }
@@ -206,6 +206,7 @@ int CudaRasterizer::Rasterizer::forward(
 	const float* shs,
 	const float* colors_precomp,
 	const float* input_ts,
+	const float* materials,
 	const float* opacities,
 	const float* scales,
 	const float scale_modifier,
@@ -332,6 +333,7 @@ int CudaRasterizer::Rasterizer::forward(
 		geomState.means2D,
 		feature_ptr,
 		input_ts,
+		materials,
 		transMat_ptr,
 		geomState.depths,
 		geomState.normal_opacity,
@@ -355,6 +357,7 @@ void CudaRasterizer::Rasterizer::backward(
 	const float* shs,
 	const float* colors_precomp,
 	const float* input_ts,
+	const float* materials,
 	const float* scales,
 	const float scale_modifier,
 	const float* rotations,
@@ -375,6 +378,7 @@ void CudaRasterizer::Rasterizer::backward(
 	float* dL_dopacity,
 	float* dL_dcolor,
 	float* dL_dinput_ts,
+	float* dL_dmaterials,
 	float* dL_dmean3D,
 	float* dL_dtransMat,
 	float* dL_dsh,
@@ -415,6 +419,7 @@ void CudaRasterizer::Rasterizer::backward(
 		geomState.normal_opacity,
 		color_ptr,
 		input_ts,
+		materials,
 		transMat_ptr,
 		depth_ptr,
 		imgState.accum_alpha,
@@ -427,7 +432,8 @@ void CudaRasterizer::Rasterizer::backward(
 		dL_dnormal,
 		dL_dopacity,
 		dL_dcolor,
-		dL_dinput_ts), debug)
+		dL_dinput_ts,
+		dL_dmaterials), debug)
 
 	// Take care of the rest of preprocessing. Was the precomputed covariance
 	// given to us or a scales/rot pair? If precomputed, pass that. If not,

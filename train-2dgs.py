@@ -224,17 +224,32 @@ def training_report(tb_writer, iteration, Ll1, loss, l1_loss, elapsed, testing_i
                         tb_writer.add_images(config['name'] + "_view_{}/render".format(viewpoint.image_name), image[None], global_step=iteration)
                         if iteration == testing_iterations[0]:
                             tb_writer.add_images(config['name'] + "_view_{}/ground_truth".format(viewpoint.image_name), gt_image[None], global_step=iteration)
+                        if "diffuse" in render_pkg:
+                            diffuse = render_pkg["diffuse"]
+                            tb_writer.add_images(config['name'] + "_view_{}/diffuse".format(viewpoint.image_name), diffuse[None], global_step=iteration)
+                        if "weights" in render_pkg:
+                            weights = render_pkg["weights"]
+                            tb_writer.add_images(config['name'] + "_view_{}/weights".format(viewpoint.image_name), weights[None], global_step=iteration)
+                        if "trasmission_map" in render_pkg:
+                            trasmission_map = render_pkg["trasmission_map"]
+                            tb_writer.add_images(config['name'] + "_view_{}/trasmission_map".format(viewpoint.image_name), trasmission_map[None], global_step=iteration)
+                        if "metallic_map" in render_pkg:
+                            metallic_map = render_pkg["metallic_map"]
+                            tb_writer.add_images(config['name'] + "_view_{}/metallic_map".format(viewpoint.image_name), metallic_map[None], global_step=iteration)
+                        if "roughness_map" in render_pkg:
+                            roughness_map = render_pkg["roughness_map"]
+                            tb_writer.add_images(config['name'] + "_view_{}/roughness_map".format(viewpoint.image_name), roughness_map[None], global_step=iteration)
                         if "depth_map" in render_pkg:
                             depth_map = render_pkg["depth_map"]
                             depth_map = colormap(depth_map, cmap='turbo')
                             tb_writer.add_images(config['name'] + "_view_{}/depth".format(viewpoint.image_name), depth_map[None], global_step=iteration)
                         if "alpha_map" in render_pkg:
                             alpha_map = render_pkg["alpha_map"]
-                            tb_writer.add_images(config['name'] + "_view_{}/roughness".format(viewpoint.image_name), alpha_map[None], global_step=iteration)
+                            tb_writer.add_images(config['name'] + "_view_{}/alpha".format(viewpoint.image_name), alpha_map[None], global_step=iteration)
                         if "normal_map" in render_pkg:
                             normal_map = render_pkg["normal_map"]
                             normal_map = (normal_map + 1.0) / 2.0
-                            tb_writer.add_images(config['name'] + "_view_{}/normal_map".format(viewpoint.image_name), normal_map[None], global_step=iteration)
+                            tb_writer.add_images(config['name'] + "_view_{}/normal".format(viewpoint.image_name), normal_map[None], global_step=iteration)
                     
                     l1_test += l1_loss(image, gt_image).mean().double()
                     psnr_test += psnr(image, gt_image).mean().double()

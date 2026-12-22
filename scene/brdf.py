@@ -58,6 +58,36 @@ def get_material_weights(
     rho_m = (base_color * A + B).clamp(0, 1)
 
     # Material weights
+    # [P, 3]
+    w_r = (1 - metallicity) * rho_d + metallicity * rho_m
+
+    w_d = (1 - metallicity) * (1 - rho_d) * (1 - transmission)
+
+    w_t = (1 - metallicity) * (1 - rho_d) * transmission
+
+    return w_r, w_d, w_t
+
+def get_material_weights_view_consistent(
+    normal,
+    view_dir,
+    roughness,
+    metallicity,
+    transmission,
+    base_color,
+    brdf_lut
+):
+    # normal:       [P, 3]
+    # view_dir:     [P, 3]
+    # roughness:    [P, 1]
+    # metallicity:  [P, 1]
+    # transmission: [P, 1]
+    # base_color:   [P, 3]
+
+    rho_d = torch.full_like(metallicity, 0.04)
+    rho_m = base_color
+
+    # Material weights
+    # [P, 3]
     w_r = (1 - metallicity) * rho_d + metallicity * rho_m
 
     w_d = (1 - metallicity) * (1 - rho_d) * (1 - transmission)
