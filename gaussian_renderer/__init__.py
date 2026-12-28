@@ -43,7 +43,7 @@ def get_refl_color(envmap: torch.Tensor, cam: Camera, normal_map, roughness_map)
     return torch.sigmoid(envmap(rays_d, roughness_map.squeeze(-1).contiguous()))
 
 def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
-           scaling_modifier = 1.0, separate_sh = False, override_color = None, 
+           scaling_modifier = 1.0, override_color = None, 
            use_trained_exp=False, reflection_training=False, use_brdf=False, 
            normal_regularization=False, scope_mask=None):
     """
@@ -282,7 +282,7 @@ def render_invdepth(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch
 
 def render_surfel(viewpoint_camera: Camera, pc : GaussianSurfelModel, pipe, bg_color : torch.Tensor, 
                   scaling_modifier = 1.0, override_color = None, 
-                  reflection_training=False, use_brdf=False, 
+                  use_trained_exp=False, reflection_training=False, use_brdf=False, 
                   normal_regularization=False): 
     # Create zero tensor. We will use it to make pytorch return gradients of the 2D (screen-space) means
     screenspace_points = torch.zeros_like(pc.get_xyz, dtype=pc.get_xyz.dtype, requires_grad=True, device="cuda") + 0
@@ -461,6 +461,7 @@ def render_surfel(viewpoint_camera: Camera, pc : GaussianSurfelModel, pipe, bg_c
     out = {
         "render": final_image,
         "render_layers": final_image_layers,
+        "layer_weights": layer_weights,
         "viewspace_points": screenspace_points,
         "visibility_filter" : (radii > 0).nonzero(),
         "radii": radii,

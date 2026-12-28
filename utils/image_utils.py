@@ -26,6 +26,35 @@ def colormap(map, cmap="turbo"):
     map = colors[map].permute(2,0,1)
     return map
 
+def render_net_image_surfel(render_pkg, render_items, render_mode, max_layers, layer):
+    if render_mode >= len(render_items):
+        render_mode = 0  
+    output = render_items[render_mode].lower()
+    if output == 'alpha':
+        net_image = render_pkg["alpha_map"]
+    elif output == 'normal':
+        net_image = render_pkg["normal_map"]
+        net_image = (net_image+1)/2
+    elif output == 'depth':
+        net_image = render_pkg["inv_depth"]
+        # net_image = net_image/net_image.max()
+    elif output == 'base layers':
+        net_image = render_pkg["render_layers"]
+    else:
+        return render_pkg["render"]
+
+    if layer < 0:
+        layer_weights = render_pkg["layer_weights"]
+        net_image = (net_image*layer_weights).sum(0)
+    else:
+        l = min(layer, max_layers)
+        net_image = net_image[l]
+
+    if net_image.shape[0]==1:
+        net_image = net_image.repeat(3,1,1)
+        # net_image = colormap(net_image)
+    return net_image
+
 def render_net_image(render_pkg, render_items, render_mode, max_layers, layer):
     if render_mode >= len(render_items):
         render_mode = 0

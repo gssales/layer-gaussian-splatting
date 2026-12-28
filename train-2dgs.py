@@ -21,7 +21,7 @@ from scene import Scene, GaussianSurfelModel
 from utils.general_utils import get_pruning_rate_func, safe_state, get_expon_lr_func, colormap
 import uuid
 from tqdm import tqdm
-from utils.image_utils import psnr
+from utils.image_utils import psnr, render_net_image_surfel
 from argparse import ArgumentParser, Namespace
 from arguments import ModelParams, PipelineParams, OptimizationParams, load_yaml_config
 try:
@@ -35,6 +35,40 @@ try:
     FUSED_SSIM_AVAILABLE = True
 except:
     FUSED_SSIM_AVAILABLE = False
+
+view_render_options = ['Render', 'Base Layers', 'Alpha', 'Normal', 'Depth']
+max_layers = 2
+def network_viewer(dataset, opt, iteration, gaussians, pipe, bg):
+    if network_gui.conn == None:
+        network_gui.try_connect(view_render_options, max_layers)
+    while network_gui.conn != None:
+        try:
+            net_image_bytes = None
+            custom_cam, do_training, keep_alive, scaling_modifer, render_mode, layer = network_gui.receive_monitor()
+            if custom_cam != None:
+                render_pkg = render_surfel(custom_cam, gaussians, pipe, bg, scaling_modifier=scaling_modifer, 
+                        use_trained_exp=dataset.train_test_exp,
+                        reflection_training=iteration > opt.refl_from_iter, 
+                        use_brdf=False, 
+                        normal_regularization=opt.lambda_normal > 0)
+                net_image = render_net_image_surfel(render_pkg, view_render_options, render_mode, max_layers, layer)
+                net_image_bytes = memoryview((torch.clamp(net_image, min=0, max=1.0) * 255).byte().permute(1, 2, 0).contiguous().cpu().numpy())
+            metrics_dict = {
+                "#": gaussians.get_opacity.shape[0],
+                "it": iteration
+                # Add more metrics as needed
+            }
+            network_gui.send(net_image_bytes, dataset.source_path, metrics_dict)
+            if do_training and ((iteration < int(opt.iterations)) or not keep_alive):
+                break
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            print(f"Viewer communication failed: {e}")
+
+            if network_gui.conn is not None:
+                network_gui.conn.close()
+                network_gui.conn = None
 
 def training(dataset, opt: OptimizationParams, pipe, testing_iterations, saving_iterations, checkpoint_iterations, checkpoint, debug_from):
 
@@ -52,6 +86,7 @@ def training(dataset, opt: OptimizationParams, pipe, testing_iterations, saving_
 
     densify_until_iteration = opt.densify_until_iter + opt.longer_prop_iter
     normal_prop_until_iter = opt.normal_prop_until_iter + opt.longer_prop_iter
+    color_sabotage_until_iter = opt.color_sabotage_until_iter + opt.longer_prop_iter
 
     if opt.env_scope_radius > 0:
         center = [float(c) for c in opt.env_scope_center]
@@ -70,6 +105,7 @@ def training(dataset, opt: OptimizationParams, pipe, testing_iterations, saving_
     viewpoint_stack = scene.getTrainCameras().copy()
     viewpoint_indices = list(range(len(viewpoint_stack)))
     ema_loss_for_log = 0.0
+    ema_Ll1depth_for_log = 0.0
     ema_normal_for_log = 0.0
 
     progress_bar = tqdm(range(first_iter, opt.iterations), 
@@ -78,13 +114,14 @@ def training(dataset, opt: OptimizationParams, pipe, testing_iterations, saving_
                         dynamic_ncols=True)
     first_iter += 1
     for iteration in range(first_iter, opt.iterations + 1):
+        network_viewer(dataset, opt, iteration, gaussians, pipe, background)
 
         iter_start.record()
 
         gaussians.update_learning_rate(iteration)
 
         # Every 1000 its we increase the levels of SH up to a maximum degree
-        if iteration % 1000 == 0:
+        if iteration > opt.feature_rest_from_iter and iteration % 1000 == 0:
             gaussians.oneupSHdegree()
             tqdm.write(f"[ITER {iteration}] Up SH Degree to {gaussians.active_sh_degree}")
             
@@ -146,7 +183,7 @@ def training(dataset, opt: OptimizationParams, pipe, testing_iterations, saving_
             Ll1depth = 0
 
         # normal regularization
-        if iteration >= 3000 and opt.lambda_normal > 0:
+        if iteration > 7000 and opt.lambda_normal > 0:
             rend_normal  = render_pkg['normal_map']
             surf_normal = render_pkg['surf_normal']
             normal_error = (1 - (rend_normal * surf_normal).sum(dim=1))[None]
@@ -162,12 +199,13 @@ def training(dataset, opt: OptimizationParams, pipe, testing_iterations, saving_
         with torch.no_grad():
             # Progress bar
             ema_loss_for_log = 0.4 * loss.item() + 0.6 * ema_loss_for_log
-            # ema_Ll1depth_for_log = 0.4 * Ll1depth + 0.6 * ema_Ll1depth_for_log
-            # ema_normal_for_log = 0.4 * normal_loss.item() + 0.6 * ema_normal_for_log
+            ema_Ll1depth_for_log = 0.4 * Ll1depth + 0.6 * ema_Ll1depth_for_log
+            ema_normal_for_log = 0.4 * normal_loss.item() + 0.6 * ema_normal_for_log
 
             if iteration % 10 == 0:
                 progress_bar.set_postfix({
                     "Loss": f"{ema_loss_for_log:.{7}f}",
+                    "Normal": f"{ema_normal_for_log:.{5}f}",
                     "Points": f"{len(gaussians.get_xyz)}"
                 })
                 progress_bar.update(10)
@@ -204,6 +242,42 @@ def training(dataset, opt: OptimizationParams, pipe, testing_iterations, saving_
                     tqdm.write(f"[ITER {iteration}] Opacity Reset")
                     opacity_reset_0 = True
                     gaussians.reset_opacity()
+                
+                if not opt.no_normal_prop:
+                    if opt.opac_lr0_interval > 0 and (iteration-500) % opt.opac_lr0_interval == 0 and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
+                        gaussians.set_opacity_lr(opt.opacity_lr)
+
+                    if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
+                        if not opacity_reset_0:
+                            tqdm.write(f"[ITER {iteration}] Normal Propagation")
+                            outside_msk = get_outside_msk()
+                            opacity_old = gaussians.get_opacity
+                            opac_mask = (opacity_old > 0.9).flatten()
+                            if outside_msk is not None:
+                                opac_mask = torch.logical_or(opac_mask, outside_msk)
+                            gaussians.reset_opacity(reset_value=0.9, exclusive_msk=opac_mask)
+
+                            refl = gaussians.get_metallicity
+                            scale_mask = (refl < 0.02).flatten()
+                            if outside_msk is not None:
+                                scale_mask = torch.logical_or(scale_mask, outside_msk)
+                            gaussians.reset_scale(enlarge_scale=1.5, exclusive_msk=scale_mask)
+
+                            gaussians.reset_metallicity()
+                            gaussians.reset_roughness()
+                            
+                            if opt.opac_lr0_interval > 0 and iteration != normal_prop_until_iter:
+                                gaussians.set_opacity_lr(0.0)
+
+            if not opt.no_color_prop:
+                if (iteration-500) % 1000 == 0 and (opt.refl_from_iter < iteration <= color_sabotage_until_iter):
+                    tqdm.write(f"[ITER {iteration}] Color Distorsion")
+                    refl = gaussians.get_metallicity
+                    color_mask = (refl > 0.1).flatten()                        
+                    outside_msk = get_outside_msk()
+                    if outside_msk is not None:
+                        color_mask = torch.logical_or(color_mask, outside_msk)
+                    gaussians.dist_color(exclusive_msk=color_mask)
 
             # Optimizer step
             if iteration < opt.iterations:
