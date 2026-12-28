@@ -28,6 +28,7 @@
 #define WEIGHT_OFFSET 11
 // #define MEDIAN_WEIGHT_OFFSET 7
 
+#define K_LAYERS 2 // Default 1, number of layers for the Gaussian rasterization
 #define BLOCK_X 16
 #define BLOCK_Y 16
 

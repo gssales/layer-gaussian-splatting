@@ -11,6 +11,7 @@
 
 from scene.cameras import Camera
 import numpy as np
+from tqdm import tqdm
 from utils.graphics_utils import fov2focal
 from PIL import Image
 import cv2
@@ -91,9 +92,14 @@ def loadCam(args, id, cam_info, resolution_scale, is_nerf_synthetic, is_test_dat
 
 def cameraList_from_camInfos(cam_infos, resolution_scale, args, is_nerf_synthetic, is_test_dataset):
     camera_list = []
-
+    pbar = tqdm(len(cam_infos),
+                desc="Loading Cameras",
+                position=0,
+                dynamic_ncols=True)
     for id, c in enumerate(cam_infos):
         camera_list.append(loadCam(args, id, c, resolution_scale, is_nerf_synthetic, is_test_dataset))
+        pbar.update(1)
+    pbar.close()
 
     return camera_list
 

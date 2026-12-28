@@ -13,6 +13,7 @@ import torch
 from torch.nn import functional as F
 import math
 from diff_gaussian_rasterization import GaussianRasterizationSettings as GSRasterSettings, GaussianRasterizer as GSRasterizer
+from diff_surfel_rasterization_depth import GaussianRasterizationSettings as SurfelDepthRasterizationSettings, GaussianRasterizer as SurfelDepthRasterizer
 from diff_layer_surfel_rasterization import GaussianRasterizationSettings as SurfelRasterizationSettings, GaussianRasterizer as SurfelRasterizer
 from diff_layer_gaussian_rasterization import GaussianRasterizationSettings, GaussianRasterizer
 from scene.brdf import get_brdf_reflectance, get_material_weights, get_material_weights_view_consistent
@@ -366,7 +367,17 @@ def render_surfel(viewpoint_camera: Camera, pc : GaussianSurfelModel, pipe, bg_c
     transmission = pc.get_transmission
     input_data = torch.cat([metallicity, roughness, transmission], dim=1)
 
-    w_r, w_d, w_t = get_material_weights(normals, view_dir, roughness, metallicity, transmission, base_colors, pc.get_brdf_lut)
+    if reflection_training:
+        w_r, w_d, w_t = get_material_weights_view_consistent(
+            normals, view_dir, roughness,
+            metallicity, transmission,
+            base_colors, pc.get_brdf_lut
+        )
+    else:
+        w_r = torch.zeros_like(base_colors)
+        w_d = torch.ones_like(transmission)
+        w_t = torch.zeros_like(transmission)
+
     material_weights = torch.cat([w_r, w_d, w_t], dim=1).contiguous()
 
     # Rasterize visible Gaussians to image, obtain their radii (on screen).
@@ -381,37 +392,135 @@ def render_surfel(viewpoint_camera: Camera, pc : GaussianSurfelModel, pipe, bg_c
         scales = scales,
         rotations = rotations,
         cov3D_precomp = cov3D_precomp)
+    
+    inv_depth = None
+    if viewpoint_camera.depth_reliable:
+        inv_depth = render_surfel_invdepth(viewpoint_camera, pc, pipe, bg_color)
 
-    rgb = rendered_image      # [3, W, H]
+    rgb = rendered_image             # [K, 3, H, W]
 
-    depth_map = extra_ts[0:1]
-    alpha_map = extra_ts[1:2] # [1,H,W]
-    normal_map = extra_ts[2:5] # [3,H,W]
-    reflectance = extra_ts[5:8] # [3,H,W]
-    diffuse = extra_ts[8:11] # [3,H,W]
-    weights = extra_ts[11:12]
-    metallic_map = output_ts[0:1]
-    roughness_map = output_ts[1:2]
-    transmission_map = output_ts[2:3]
+    depth_map = extra_ts[:, 0:1]
+    alpha_map = extra_ts[:, 1:2]      # Optical alpha
+    normal_map = extra_ts[:, 2:5]
+    reflectance = extra_ts[:, 5:8]
+    diffuse = extra_ts[:, 8:11]
+    geom_weights = extra_ts[:, 11:12]
 
-    final_image = rgb
+    metallic_map = output_ts[:, 0:1]
+    roughness_map = output_ts[:, 1:2]
+    transmission_map = output_ts[:, 2:3]
+
+    transparency = 1.0 - alpha_map
+    layer_weights = torch.cumprod(
+        transparency.flip(0), dim=0
+    ).flip(0)
+    layer_weights = torch.cat([
+        layer_weights[1:],
+        torch.ones_like(layer_weights[:1])
+    ], dim=0)
+    
+    # Convert camera-space normals to world space
+    V = viewpoint_camera.world_view_transform[:3, :3]
+    normal_map = (
+        normal_map.permute(0, 2, 3, 1) @ V.T
+    ).permute(0, 3, 1, 2)
+
+    # Normalize normals independently for each layer
+    normal_map = F.normalize(normal_map, dim=1, eps=1e-6)
+
+    if reflection_training:
+        r_map = torch.zeros_like(roughness_map)
+        refl_color = get_refl_color(
+            pc.get_envmap,
+            viewpoint_camera,
+            normal_map,
+            r_map
+        )
+
+        final_image_layers = diffuse + reflectance * refl_color
+    else:
+        refl_color = torch.zeros_like(rgb)
+        final_image_layers = diffuse
+
+    # Compose layers
+    final_image = (final_image_layers * layer_weights).sum(dim=0)
+    # Add remaining background contribution
+    final_image = final_image + (
+        transparency.prod(dim=0) * bg_color[:, None, None]
+    )
+
+    surf_normal = torch.zeros_like(normal_map)
+    if normal_regularization:
+        render_depth = depth_map / geom_weights.clamp_min(1e-6)
+        render_depth = torch.nan_to_num(render_depth, nan=0.0, posinf=0.0, neginf=0.0)
+        surf_normal = depth_to_normal(viewpoint_camera, render_depth)
+        surf_normal = surf_normal * geom_weights.detach()
 
     # Those Gaussians that were frustum culled or had a radius of 0 were not visible.
     # They will be excluded from value updates used in the splitting criteria.
     out = {
         "render": final_image,
+        "render_layers": final_image_layers,
         "viewspace_points": screenspace_points,
         "visibility_filter" : (radii > 0).nonzero(),
         "radii": radii,
+        "inv_depth": inv_depth,
         "depth_map": depth_map,
         "alpha_map": alpha_map,
         "normal_map": normal_map,
+        "surf_normal": surf_normal,
         "metallic_map": metallic_map,
         "roughness_map": roughness_map,
         "transmission_map": transmission_map,
         "diffuse": diffuse,
         "reflectance": reflectance,
-        "weights": weights
+        "weights": geom_weights,
+        "refl_color": refl_color
     }
     
     return out
+
+def render_surfel_invdepth(viewpoint_camera, pc : GaussianSurfelModel, pipe, bg_color : torch.Tensor):
+    
+    screenspace_points = torch.zeros_like(pc.get_xyz, dtype=pc.get_xyz.dtype, requires_grad=True, device="cuda") + 0
+
+    # Set up rasterization configuration
+    tanfovx = math.tan(viewpoint_camera.FoVx * 0.5)
+    tanfovy = math.tan(viewpoint_camera.FoVy * 0.5)
+
+    raster_settings = SurfelDepthRasterizationSettings(
+        image_height=int(viewpoint_camera.image_height),
+        image_width=int(viewpoint_camera.image_width),
+        tanfovx=tanfovx,
+        tanfovy=tanfovy,
+        bg=bg_color,
+        scale_modifier=1.0,
+        viewmatrix=viewpoint_camera.world_view_transform,
+        projmatrix=viewpoint_camera.full_proj_transform,
+        sh_degree=pc.active_sh_degree,
+        campos=viewpoint_camera.camera_center,
+        prefiltered=False,
+        debug=pipe.debug,
+        # antialiasing=pipe.antialiasing
+    )
+    
+    rasterizer = SurfelDepthRasterizer(raster_settings=raster_settings)
+
+    means3D = pc.get_xyz
+    means2D = screenspace_points
+    shs = pc.get_features
+    opacity = pc.get_opacity
+    scales = pc.get_scaling
+    rotations = pc.get_rotation
+    
+    _, _, inv_depth = rasterizer(
+        means3D = means3D,
+        means2D = means2D,
+        shs = shs,
+        colors_precomp = None,
+        opacities = torch.ones_like(opacity),
+        scales = scales,
+        rotations = rotations,
+        cov3D_precomp = None)
+
+    return inv_depth

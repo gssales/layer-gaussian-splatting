@@ -196,18 +196,23 @@ renderCUDA(
 	__shared__ float3 collected_Tw[BLOCK_SIZE];
 	// __shared__ float collected_depths[BLOCK_SIZE];
 
-	// In the forward, we stored the final value for T, the
-	// product of all (1 - alpha) factors. 
-	const float T_final = inside ? final_Ts[pix_id] : 0;
-	float T = T_final;
-	const float T_geom_final = inside ? final_Ts[H * W + pix_id] : 0;
-	float T_geom = T_geom_final;
-
 	// We start from the back. The ID of the last contributing
 	// Gaussian is known from each pixel from the forward.
 	uint32_t contributor = toDo;
-	const int last_contributor = inside ? n_contrib[pix_id] : 0;
-	const int last_geom_contributor = inside ? n_contrib[H * W + pix_id] : 0;
+
+	const int HW = H * W;
+
+	// Current layer state
+	int active_layer = -1;
+
+	// Next layer to activate during reverse traversal
+	int next_layer = 0;
+	uint32_t next_layer_end = 0;
+
+	float T = 1.0f;
+	float T_geom = 1.0f;
+
+	uint32_t last_geom_contributor = 0;
 
 	float dL_dT = 0.0f;
 	float dL_dT_geom = 0.0f;
@@ -217,17 +222,17 @@ renderCUDA(
 	float dL_dextra[NUM_CHANNELS_EXTRA_DATA] = { 0 };
 	
 	if (inside) {
-    for (int ch = 0; ch < C; ch++)
+		// Find the first populated layer
+		while (next_layer < K_LAYERS)
     {
-			dL_dpixel[ch] = dL_dpixels[ch * H * W + pix_id];
-			dL_dT += dL_dpixel[ch] * bg_color[ch];
+			next_layer_end = n_contrib[(next_layer * 2) * HW + pix_id];
+			if (next_layer_end > 0)
+				break;
+			next_layer++;
     }
 
-    for (int ch = 0; ch < NUM_CHANNELS_EXTRA_DATA; ch++)
-			dL_dextra[ch] = dL_dout_extra[ch * H * W + pix_id];
-
-    for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
-			dL_dout_ts_item[ch] = dL_dout_ts[ch * H * W + pix_id];
+    if (next_layer == K_LAYERS)
+			done = true;
 	}
 
 	// Traverse all Gaussians
@@ -262,7 +267,59 @@ renderCUDA(
 			// Keep track of current Gaussian ID. Skip, if this one
 			// is behind the last contributor for this pixel.
 			contributor--;
-			if (contributor >= last_contributor)
+
+			// Check if we have reached the next layer
+			if (next_layer < K_LAYERS && contributor + 1 == next_layer_end)
+			{
+				active_layer = next_layer;
+
+				// Load final transmittance values
+				T = final_Ts[(active_layer * 2) * HW + pix_id];
+				T_geom = final_Ts[(active_layer * 2 + 1) * HW + pix_id];
+
+				// Load last geometric contributor
+				last_geom_contributor = n_contrib[(active_layer * 2 + 1) * HW + pix_id];
+
+				// Reset running gradients for the new layer
+				dL_dT = 0.0f;
+				dL_dT_geom = 0.0f;
+
+				// Load color gradients
+				for (int ch = 0; ch < C; ch++)
+				{
+					dL_dpixel[ch] = dL_dpixels[(active_layer * C + ch) * HW + pix_id];
+				}
+
+				// Load extra output gradients
+				for (int ch = 0; ch < NUM_CHANNELS_EXTRA_DATA; ch++)
+				{
+					dL_dextra[ch] = dL_dout_extra[
+						(active_layer * NUM_CHANNELS_EXTRA_DATA + ch) * HW + pix_id
+					];
+				}
+
+				// Load additional attribute gradients
+				for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
+				{
+					dL_dout_ts_item[ch] = dL_dout_ts[
+						(active_layer * NUM_CHANNELS_INPUT_DATA + ch) * HW + pix_id
+					];
+				}
+
+				// Find the next populated layer
+				next_layer++;
+
+				while (next_layer < K_LAYERS)
+				{
+					next_layer_end = n_contrib[(next_layer * 2) * HW + pix_id];
+					if (next_layer_end > 0)
+						break;
+					next_layer++;
+				}
+			}
+
+			// Skip Gaussians behind the last populated layer
+			if (active_layer < 0)
 				continue;
 
 			// compute ray-splat intersection as before

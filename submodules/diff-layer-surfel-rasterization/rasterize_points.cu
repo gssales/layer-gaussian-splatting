@@ -86,9 +86,9 @@ RasterizeGaussiansCUDA(
   auto int_opts = means3D.options().dtype(torch::kInt32);
   auto float_opts = means3D.options().dtype(torch::kFloat32);
 
-  torch::Tensor out_color = torch::full({NUM_CHANNELS, H, W}, 0.0, float_opts);
-  torch::Tensor out_ts = torch::full({NUM_CHANNELS_INPUT_DATA, H, W}, 0.0, float_opts);
-  torch::Tensor out_extra = torch::full({NUM_CHANNELS_EXTRA_DATA, H, W}, 0.0, float_opts);
+  torch::Tensor out_color = torch::full({K_LAYERS, NUM_CHANNELS, H, W}, 0.0, float_opts);
+  torch::Tensor out_ts = torch::full({K_LAYERS, NUM_CHANNELS_INPUT_DATA, H, W}, 0.0, float_opts);
+  torch::Tensor out_extra = torch::full({K_LAYERS, NUM_CHANNELS_EXTRA_DATA, H, W}, 0.0, float_opts);
   torch::Tensor radii = torch::full({P}, 0, means3D.options().dtype(torch::kInt32));
   
   torch::Device device(torch::kCUDA);
@@ -188,8 +188,8 @@ std::tuple<torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Te
   CHECK_INPUT(geomBuffer);
 
   const int P = means3D.size(0);
-  const int H = dL_dout_color.size(1); // change this for K_Layers
-  const int W = dL_dout_color.size(2); // change this for K_Layers
+  const int H = dL_dout_color.size(2);
+  const int W = dL_dout_color.size(3);
   
   int M = 0;
   if(sh.size(0) != 0)

@@ -308,16 +308,24 @@ renderCUDA(
 	uint32_t contributor = 0;
 	uint32_t last_contributor = 0;
 	uint32_t last_geom_contributor = 0;
+	uint8_t layer = 0;
 	float C[CHANNELS] = { 0 };
 	float out_data[NUM_CHANNELS_INPUT_DATA] = { 0 };
 	float extra_data[NUM_CHANNELS_EXTRA_DATA] = { 0 };
 	
+	float last_depth = 0.0f;
+	float depth_between = 0.0f;
+	const int HW = H * W;
+	
 	// Initialize auxiliary buffers for this pixel. If this pixel is not valid, these will not be used.
 	if (inside) {
-		final_T[pix_id] = 0.0f;
-		final_T[H * W + pix_id] = 0.0f;
-		n_contrib[pix_id] = -1;
-		n_contrib[H * W + pix_id] = -1;
+		for (int l = 0; l < K_LAYERS; l++)
+		{
+			final_T[l * H * W * 2 + pix_id] = 0.0f;
+			final_T[l * H * W * 2 + H * W + pix_id] = 0.0f;
+			n_contrib[l * H * W * 2 + pix_id] = -1;
+			n_contrib[l * H * W * 2 + H * W + pix_id] = -1;
+		}
 	}
 
 	// Iterate over batches until all done or range is complete
@@ -401,6 +409,50 @@ renderCUDA(
 			// Effective optical opacity
 			float alpha = a * (1.0f - w_trans);
 
+			// LAYER SEPARATION CODE
+			// Only check separation after at least one contribution
+			if (last_contributor > 0 && layer < K_LAYERS - 1)
+			{
+				float depth_between = (depth - last_depth) / (depth * depth);
+				if (T >= 0.5f && T < 0.85f && depth_between >= 0.005f) {
+					// Store foreground layers in reverse order
+					const int slot = K_LAYERS - 1 - layer;
+
+					for (int ch = 0; ch < CHANNELS; ch++) {
+						out_color[(slot * CHANNELS + ch) * HW + pix_id] = C[ch];
+						C[ch] = 0.0f;
+					}
+
+					for (int ch = 0; ch < NUM_CHANNELS_EXTRA_DATA; ch++) {
+						out_extra[(slot * NUM_CHANNELS_EXTRA_DATA + ch) * HW + pix_id] = extra_data[ch];
+						extra_data[ch] = 0.0f;
+					}
+					
+					for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++) {
+						out_ts[(slot * NUM_CHANNELS_INPUT_DATA + ch) * HW + pix_id] = out_data[ch];
+						out_data[ch] = 0.0f;
+					}
+
+					// Store transmittance
+					final_T[(slot * 2) * HW + pix_id] = T;
+					final_T[(slot * 2 + 1) * HW + pix_id] = T_geom;
+
+					// Store contributor indices
+					n_contrib[(slot * 2) * HW + pix_id] = last_contributor;
+
+					n_contrib[(slot * 2 + 1) * HW + pix_id] = last_geom_contributor;
+
+					// Reset accumulators for the new layer
+					T = 1.0f;
+					T_geom = 1.0f;
+
+					last_contributor = 0;
+					last_geom_contributor = 0;
+
+					layer++;
+				}
+			}
+			
 			// Remaining optical transmittance
 			float test_T = T * (1.0f - alpha);
 
@@ -450,6 +502,7 @@ renderCUDA(
 			// Keep track of last range entry to update this
 			// pixel.
 			last_contributor = contributor;
+			last_depth = depth;
 		}
 	}
 
@@ -458,17 +511,17 @@ renderCUDA(
 	if (inside)
 	{
 		final_T[pix_id] = T;
-		final_T[H * W + pix_id] = T_geom;
+		final_T[HW + pix_id] = T_geom;
 		n_contrib[pix_id] = last_contributor;
-		n_contrib[H * W + pix_id] = last_geom_contributor;
+		n_contrib[HW + pix_id] = last_geom_contributor;
 		for (int ch = 0; ch < CHANNELS; ch++)
-			out_color[ch * H * W + pix_id] = C[ch] + T * bg_color[ch];
+			out_color[ch * HW + pix_id] = C[ch]; // + T * bg_color[ch];
 
 		for (int ch = 0; ch < NUM_CHANNELS_EXTRA_DATA; ch++)
-			out_extra[ch * H * W + pix_id] = extra_data[ch];
+			out_extra[ch * HW + pix_id] = extra_data[ch];
 
 		for (int ch = 0; ch < NUM_CHANNELS_INPUT_DATA; ch++)
-			out_ts[ch * H * W + pix_id] = out_data[ch];
+			out_ts[ch * HW + pix_id] = out_data[ch];
 	}
 }
 

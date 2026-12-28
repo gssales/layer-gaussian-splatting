@@ -36,7 +36,7 @@ try:
 except:
     FUSED_SSIM_AVAILABLE = False
 
-def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoint_iterations, checkpoint, debug_from):
+def training(dataset, opt: OptimizationParams, pipe, testing_iterations, saving_iterations, checkpoint_iterations, checkpoint, debug_from):
 
     first_iter = 0
     tb_writer = prepare_output_and_logger(dataset)
@@ -51,6 +51,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
     background = torch.tensor(bg_color, dtype=torch.float32, device="cuda")
 
     densify_until_iteration = opt.densify_until_iter + opt.longer_prop_iter
+    normal_prop_until_iter = opt.normal_prop_until_iter + opt.longer_prop_iter
 
     if opt.env_scope_radius > 0:
         center = [float(c) for c in opt.env_scope_center]
@@ -64,6 +65,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
     iter_start = torch.cuda.Event(enable_timing = True)
     iter_end = torch.cuda.Event(enable_timing = True)
 
+    depth_l1_weight = get_expon_lr_func(opt.depth_l1_weight_init, opt.depth_l1_weight_final, max_steps=opt.iterations)
 
     viewpoint_stack = scene.getTrainCameras().copy()
     viewpoint_indices = list(range(len(viewpoint_stack)))
@@ -100,7 +102,9 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
 
         bg = torch.rand((3), device="cuda") if opt.random_background else background
 
-        render_pkg = render_surfel(viewpoint_cam, gaussians, pipe, bg)
+        render_pkg = render_surfel(viewpoint_cam, gaussians, pipe, bg, 
+                                   reflection_training=iteration > opt.refl_from_iter,
+                                   normal_regularization=opt.lambda_normal > 0,)
         viewspace_point_tensor, visibility_filter, radii = render_pkg["viewspace_points"], render_pkg["visibility_filter"], render_pkg["radii"]
         image = render_pkg["render"]
 
@@ -117,7 +121,40 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
             ssim_value = ssim(image, gt_image)
 
         loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * (1.0 - ssim_value)
+
+        if opt.env_scope_radius > 0:
+            metal = gaussians.get_metallicity
+            metal_msk_loss = metal[get_outside_msk()].mean()
+            loss += refl_mask_loss_weight * metal_msk_loss
+
+            transmission = gaussians.get_transmission
+            transmission_msk_loss = transmission[get_outside_msk()].mean()
+            loss += refl_mask_loss_weight * transmission_msk_loss
         
+        # Depth regularization
+        Ll1depth_pure = 0.0
+        if depth_l1_weight(iteration) > 0 and viewpoint_cam.depth_reliable:
+            invDepth = render_pkg["inv_depth"]
+            mono_invdepth = viewpoint_cam.invdepthmap.cuda()
+            depth_mask = viewpoint_cam.depth_mask.cuda()
+
+            Ll1depth_pure = torch.abs((invDepth  - mono_invdepth) * depth_mask).mean()
+            Ll1depth = depth_l1_weight(iteration) * Ll1depth_pure 
+            loss += Ll1depth
+            Ll1depth = Ll1depth.item()
+        else:
+            Ll1depth = 0
+
+        # normal regularization
+        if iteration >= 3000 and opt.lambda_normal > 0:
+            rend_normal  = render_pkg['normal_map']
+            surf_normal = render_pkg['surf_normal']
+            normal_error = (1 - (rend_normal * surf_normal).sum(dim=1))[None]
+            normal_loss = opt.lambda_normal * (normal_error).mean()
+            loss += normal_loss
+        else:
+            normal_loss = torch.tensor(0.0)
+
         loss.backward()
 
         iter_end.record()
@@ -138,7 +175,9 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                 progress_bar.close()
 
             # Log and save
-            render_params = (pipe, background)
+            render_params = (pipe, background, 1.0, None, 
+                             iteration > opt.refl_from_iter, False, 
+                             opt.lambda_normal > 0)
             training_report(tb_writer, iteration, Ll1, loss, l1_loss, iter_start.elapsed_time(iter_end), testing_iterations, scene, render_surfel, render_params)
             if (iteration in saving_iterations):
                 tqdm.write("[ITER {}] Saving Gaussians".format(iteration))
@@ -150,7 +189,10 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, checkpoi
                 gaussians.max_radii2D[visibility_filter] = torch.max(gaussians.max_radii2D[visibility_filter], radii[visibility_filter])
                 gaussians.add_densification_stats(viewspace_point_tensor, visibility_filter)
 
-                densification_interval = opt.densification_interval
+                if not opt.no_normal_prop and (opt.refl_from_iter < iteration <= normal_prop_until_iter):
+                    densification_interval = opt.densification_interval_when_prop
+                else:
+                    densification_interval = opt.densification_interval
 
                 if iteration > opt.densify_from_iter and iteration % densification_interval == 0:
                     tqdm.write(f"[ITER {iteration}] Densification")
@@ -226,30 +268,43 @@ def training_report(tb_writer, iteration, Ll1, loss, l1_loss, elapsed, testing_i
                             tb_writer.add_images(config['name'] + "_view_{}/ground_truth".format(viewpoint.image_name), gt_image[None], global_step=iteration)
                         if "diffuse" in render_pkg:
                             diffuse = render_pkg["diffuse"]
-                            tb_writer.add_images(config['name'] + "_view_{}/diffuse".format(viewpoint.image_name), diffuse[None], global_step=iteration)
+                            tb_writer.add_images(config['name'] + "_view_{}/diffuse".format(viewpoint.image_name), diffuse, global_step=iteration)
+                        if "refl_color" in render_pkg:
+                            refl_color = render_pkg["refl_color"].detach()
+                            tb_writer.add_images(config['name'] + "_view_{}/refl_color".format(viewpoint.image_name), refl_color, global_step=iteration)
+                        if "reflectance" in render_pkg:
+                            reflectance = render_pkg["reflectance"]
+                            tb_writer.add_images(config['name'] + "_view_{}/reflectance".format(viewpoint.image_name), reflectance, global_step=iteration)
                         if "weights" in render_pkg:
                             weights = render_pkg["weights"]
-                            tb_writer.add_images(config['name'] + "_view_{}/weights".format(viewpoint.image_name), weights[None], global_step=iteration)
-                        if "trasmission_map" in render_pkg:
-                            trasmission_map = render_pkg["trasmission_map"]
-                            tb_writer.add_images(config['name'] + "_view_{}/trasmission_map".format(viewpoint.image_name), trasmission_map[None], global_step=iteration)
+                            tb_writer.add_images(config['name'] + "_view_{}/weights".format(viewpoint.image_name), weights, global_step=iteration)
+                        if "transmission_map" in render_pkg:
+                            transmission_map = render_pkg["transmission_map"]
+                            tb_writer.add_images(config['name'] + "_view_{}/transmission_map".format(viewpoint.image_name), transmission_map, global_step=iteration)
                         if "metallic_map" in render_pkg:
                             metallic_map = render_pkg["metallic_map"]
-                            tb_writer.add_images(config['name'] + "_view_{}/metallic_map".format(viewpoint.image_name), metallic_map[None], global_step=iteration)
+                            tb_writer.add_images(config['name'] + "_view_{}/metallic_map".format(viewpoint.image_name), metallic_map, global_step=iteration)
                         if "roughness_map" in render_pkg:
                             roughness_map = render_pkg["roughness_map"]
-                            tb_writer.add_images(config['name'] + "_view_{}/roughness_map".format(viewpoint.image_name), roughness_map[None], global_step=iteration)
-                        if "depth_map" in render_pkg:
-                            depth_map = render_pkg["depth_map"]
-                            depth_map = colormap(depth_map, cmap='turbo')
-                            tb_writer.add_images(config['name'] + "_view_{}/depth".format(viewpoint.image_name), depth_map[None], global_step=iteration)
+                            tb_writer.add_images(config['name'] + "_view_{}/roughness_map".format(viewpoint.image_name), roughness_map, global_step=iteration)
+                        if "inv_depth" in render_pkg and render_pkg["inv_depth"] is not None:
+                            inv_depth = render_pkg["inv_depth"]
+                            tb_writer.add_images(config['name'] + "_view_{}/inv_depth".format(viewpoint.image_name), inv_depth[None], global_step=iteration)
+                        # if "depth_map" in render_pkg:
+                        #     depth_map = render_pkg["depth_map"]
+                        #     depth_map = colormap(depth_map, cmap='turbo')
+                        #     tb_writer.add_images(config['name'] + "_view_{}/depth".format(viewpoint.image_name), depth_map, global_step=iteration)
                         if "alpha_map" in render_pkg:
                             alpha_map = render_pkg["alpha_map"]
-                            tb_writer.add_images(config['name'] + "_view_{}/alpha".format(viewpoint.image_name), alpha_map[None], global_step=iteration)
+                            tb_writer.add_images(config['name'] + "_view_{}/alpha".format(viewpoint.image_name), alpha_map, global_step=iteration)
                         if "normal_map" in render_pkg:
                             normal_map = render_pkg["normal_map"]
                             normal_map = (normal_map + 1.0) / 2.0
-                            tb_writer.add_images(config['name'] + "_view_{}/normal".format(viewpoint.image_name), normal_map[None], global_step=iteration)
+                            tb_writer.add_images(config['name'] + "_view_{}/normal".format(viewpoint.image_name), normal_map, global_step=iteration)
+                        if "surf_normal" in render_pkg:
+                            surf_normal = render_pkg["surf_normal"]
+                            surf_normal = (surf_normal + 1.0) / 2.0
+                            tb_writer.add_images(config['name'] + "_view_{}/surf_normal".format(viewpoint.image_name), surf_normal, global_step=iteration)
                     
                     l1_test += l1_loss(image, gt_image).mean().double()
                     psnr_test += psnr(image, gt_image).mean().double()
