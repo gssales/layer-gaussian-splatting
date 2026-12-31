@@ -361,7 +361,7 @@ def render_surfel(viewpoint_camera: Camera, pc : GaussianSurfelModel, pipe, bg_c
         dim=-1
     )
 
-    base_colors = pc.get_features_dc.squeeze(1)
+    base_colors = pc.get_base_colors
     metallicity = pc.get_metallicity
     roughness = pc.get_roughness
     transmission = pc.get_transmission

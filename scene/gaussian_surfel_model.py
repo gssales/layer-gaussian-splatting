@@ -150,6 +150,10 @@ class GaussianSurfelModel:
         return self._features_rest
     
     @property
+    def get_base_colors(self):
+        return self._features_dc.squeeze(1) * 0.28209479177387814 + 0.5
+    
+    @property
     def get_opacity(self):
         return self.opacity_activation(self._opacity)
 
